@@ -212,3 +212,19 @@
 - 瘦身仓库 5 文件已备好（workflow/restore.sh/补丁/README/HANDOFF，约 1.1MB）。
 - 首次 push-files 到空仓库 singleplayer-ci 分支返回 403 Resource not accessible by integration；仓库已被初始化空 README 提交 06b714e，singleplayer-ci 分支已存在（create_branch 返回 Reference already exists）。下一步重试 push-files 到已存在分支；若仍 403，检查 GitHub App 对该仓库的 Contents 写权限与 Actions 权限。
 - IPA 尚未构建，真机未验收。
+
+## 检查点 30 · 已推送并触发构建（2026-12-21）
+
+- 403 根因：GitHub App 无 Workflows 权限，.github/workflows 文件无法经 API 推送。其余 4 文件 push-files 成功（5843a0d），Yan 手动在网页提交 ios-build.yml（07bec0c）到 singleplayer-ci 分支，应已触发 Actions macOS 构建。
+- 下一步：确认 Actions 运行状态；成功后下载 artifact IPA 验证 bundle id/framework/符号/哈希并交付；失败则看日志修复后重推（workflow 文件改动需 Yan 手动同步）。
+
+## 检查点 31 · 首次 Actions 构建 54 秒失败（2026-12-21 23:44 CST）
+
+- Yan 收到 GitHub 邮件截图：07bec0c 触发的 "NCLR singleplayer iOS" 运行在 54 秒内失败，3 条 annotations，尚未进入 Rust 双引擎编译阶段。失败步骤与日志未确认，已请 Yan 展开红色步骤截图。
+- 本地复核：V2.0.5 迁移树上 scripts/check-ios-features.py 与 scripts/check-launcher-source.sh 均通过；失败更可能在 macOS 专属预检（Xcode/SDK、DNS 链接、图标编译、启动器 --compile）或 restore.sh 拉取/应用补丁阶段，需日志确认，不猜测修复。
+- IPA 尚未构建，真机未验收。01:50 自动检查已提前并更新背景：若 Yan 未发日志截图，届时用浏览器查 Actions 运行日志定位，能修的修好重推（workflow 改动仍需 Yan 手动同步）。
+
+## 检查点 31 · 首次构建失败与修复（2026-12-21）
+
+- Actions 首次运行 54 秒失败于 check-launcher-source --compile：上游 V2.0.5 NCLRDownloadCenter.swift 在 .toolbar 内用 if #available 条件内容，ToolbarContent 条件构建需 iOS 16，与 iOS 15 部署目标冲突（上游自身问题，与双引擎无关）。
+- 修复：resourceBrowser 按 iOS 16 分流，modern 保留原样，legacy 提供无条件工具栏版本。补丁再生后重推触发构建。

@@ -108,7 +108,7 @@ index e1db9f3..4b9c688 100644
              ${{ runner.temp }}/nclr-compat-after.log
            if-no-files-found: error
 diff --git a/ios/NCLRDownloadCenter.swift b/ios/NCLRDownloadCenter.swift
-index a90fbce..43ce7cd 100644
+index a90fbce..49d07c4 100644
 --- a/ios/NCLRDownloadCenter.swift
 +++ b/ios/NCLRDownloadCenter.swift
 @@ -2125,11 +2125,15 @@ private struct NCLRDownloadCenterView: View {
@@ -127,6 +127,70 @@ index a90fbce..43ce7cd 100644
      }
  
      private var searchPlacement: SearchFieldPlacement {
+@@ -2137,7 +2141,16 @@ private struct NCLRDownloadCenterView: View {
+         return .navigationBarDrawer(displayMode: .automatic)
+     }
+ 
+-    private var resourceBrowser: some View {
++    @ViewBuilder private var resourceBrowser: some View {
++        if #available(iOS 16, *) {
++            modernResourceBrowser
++        } else {
++            legacyResourceBrowser
++        }
++    }
++
++    @available(iOS 16, *)
++    private var modernResourceBrowser: some View {
+         resourceList
+         .background { palette.canvas.ignoresSafeArea() }
+         .navigationTitle("下载")
+@@ -2184,6 +2197,45 @@ private struct NCLRDownloadCenterView: View {
+         }
+     }
+ 
++    private var legacyResourceBrowser: some View {
++        resourceList
++        .background { palette.canvas.ignoresSafeArea() }
++        .navigationTitle("下载")
++        .navigationBarTitleDisplayMode(.inline)
++        .searchable(text: Binding(get: { model.searchText }, set: model.searchTextChanged),
++                    placement: searchPlacement,
++                    prompt: "搜索名称、作者或标签")
++        .toolbar {
++            ToolbarItem(placement: .navigationBarLeading) {
++                Text("下载")
++                    .font(.headline)
++                    .accessibilityAddTraits(.isHeader)
++            }
++            ToolbarItem(placement: .principal) {
++                Picker("资源类型", selection: Binding(get: { model.kind }, set: model.selectKind)) {
++                    ForEach(NCLRResourceKind.allCases) { kind in
++                        Text(kind.title).tag(kind)
++                    }
++                }
++                .pickerStyle(.segmented)
++            }
++            ToolbarItemGroup(placement: .navigationBarTrailing) {
++                filterMenu
++                NavigationLink(destination: NCLRDownloadTasksView(model: model, palette: palette)) {
++                    Image(systemName: "arrow.down.to.line.compact")
++                }
++                .accessibilityLabel("下载任务")
++                .tint(palette.foreground)
++                .overlay(alignment: .topTrailing) {
++                    if taskStore.jobs.contains(where: { !$0.state.isTerminal }) {
++                        Circle().fill(palette.accent).frame(width: 7, height: 7)
++                            .offset(x: 1, y: -1).accessibilityHidden(true)
++                    }
++                }
++            }
++        }
++    }
++
+     @ViewBuilder private var routedDetail: some View {
+         if let resource = model.routeResource {
+             NCLRResourceDetailView(resource: resource, model: model, palette: palette)
 diff --git a/ios/NCLRSingleEngine.h b/ios/NCLRSingleEngine.h
 new file mode 100644
 index 0000000..17e8168
