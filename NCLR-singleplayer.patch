@@ -22007,10 +22007,10 @@ index 0000000..b6a4d8e
 +print("Profiles preserved across 26.3 / 26.4.1 / alias reload")
 diff --git a/scripts/test-single-routing.py b/scripts/test-single-routing.py
 new file mode 100644
-index 0000000..992fb47
+index 0000000..939b59f
 --- /dev/null
 +++ b/scripts/test-single-routing.py
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,43 @@
 +#!/usr/bin/env python3
 +"""Exercise the launcher's actual C dispatch macros, without Apple frameworks."""
 +from pathlib import Path
@@ -22045,8 +22045,12 @@ index 0000000..992fb47
 +'''
 +with TemporaryDirectory() as temp:
 +    exe = Path(temp) / "probe"
++    # Host probe: an inherited IPHONEOS_DEPLOYMENT_TARGET makes cc target
++    # iPhone against the macOS sysroot and fail before testing anything.
++    env = {k: v for k, v in os.environ.items()
++           if k not in ("IPHONEOS_DEPLOYMENT_TARGET", "SDKROOT")}
 +    subprocess.run([os.getenv("CC", "cc"), "-std=c11", "-Werror", "-I", str(root / "ios"),
-+                    "-x", "c", "-", "-o", str(exe)], input=program, text=True, check=True)
++                    "-x", "c", "-", "-o", str(exe)], input=program, text=True, check=True, env=env)
 +    for choice in ("0", "1", "0"):
 +        subprocess.run([exe, choice], check=True)
 +print("C dispatch: launcher, touch and menu agree across three fresh processes (test doubles)")
