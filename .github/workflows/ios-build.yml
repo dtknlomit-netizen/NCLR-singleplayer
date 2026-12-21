@@ -1,0 +1,171 @@
+name: NCLR singleplayer iOS
+
+on:
+  push:
+    branches: [singleplayer-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    # The clean Xcode 27 release build of horizon-ios exceeded the old
+    # 120-minute job budget after ~116 minutes of compilation in run #529.
+    # Keep headroom for the static library plus the P1 gates and packaging.
+    timeout-minutes: 355
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore pinned NCLR sources
+        working-directory: .
+        run: bash restore.sh
+      - name: Validate iOS engine features and historical std inventory
+        run: python3 scripts/check-ios-features.py
+      - name: Verify Xcode and SDK
+        run: |
+          set -euxo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Verify iOS system DNS linkage
+        run: |
+          set -euxo pipefail
+          probe="$RUNNER_TEMP/nclr-dnssd-link.c"
+          printf '%s\n' '#include <dns_sd.h>' 'int main(void) { DNSServiceRef ref = 0; DNSServiceQueryRecord(&ref, 0, 0, "_minecraft._tcp.example.org.", 33, 1, 0, 0); DNSServiceRefSockFD(ref); DNSServiceProcessResult(ref); DNSServiceRefDeallocate(ref); return 0; }' > "$probe"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" "$probe" -lSystem -o "$RUNNER_TEMP/nclr-dnssd-link"
+      - name: Validate app icons
+        run: |
+          set -euxo pipefail
+          icon_test="$(mktemp -d)"
+          trap 'rm -rf "$icon_test"' EXIT
+          mkdir -p "$icon_test/NCLR.app"
+          cp ios/Info-launcher.plist "$icon_test/NCLR.app/Info.plist"
+          bash ios/compile-app-icon.sh "$icon_test/NCLR.app" "$icon_test" "$PWD/ios/icons"
+      - name: Compile launcher UI and check native symbols before Rust builds
+        run: bash scripts/check-launcher-source.sh --compile
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-apple-ios, wasm32-unknown-unknown
+      - name: Prepare and build vanilla 26.4.1
+        env:
+          HORIZON_264_DIR: ${{ runner.temp }}/horizon-264
+          IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+        run: |
+          set -euo pipefail
+          python3 scripts/check-single-resources.py
+          python3 scripts/test-single-routing.py
+          python3 scripts/test-single-profiles.py
+          bash scripts/prepare-single-264.sh
+          cd "$HORIZON_264_DIR"
+          cargo build -p horizon-ios --target aarch64-apple-ios --profile release
+      - name: Prepare Horizon
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: bash scripts/prepare-horizon.sh
+      - name: P1 - frozen imports and ABI surface gate
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euxo pipefail
+          python3 scripts/gen-frozen-imports.py --engine-root "$HORIZON_DIR"
+          cargo +1.100.0 build --manifest-path "$HORIZON_DIR/Cargo.toml"             --target-dir "$HORIZON_DIR/target" --profile fast -p horizon-mod-api-gen --bin horizon-stage
+          python3 scripts/check-abi-diff.py             --stage "$HORIZON_DIR/target/fast/horizon-stage"             --engine-root "$HORIZON_DIR"             --out "$HORIZON_DIR/target/nclr-abi"
+      - name: Build iOS static library
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euxo pipefail
+          cd "$HORIZON_DIR"
+          IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            cargo build -p horizon-ios --target aarch64-apple-ios --profile release
+      - name: Build WASM smoke package
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euxo pipefail
+          cargo +1.100.0 build --manifest-path "$HORIZON_DIR/Cargo.toml"             --target-dir "$HORIZON_DIR/target" --profile fast -p cargo-horizon-mod
+          HORIZON_DIR="$HORIZON_DIR" TOOL="$HORIZON_DIR/target/fast/cargo-horizon-mod"             bash scripts/build-wasm-smoke.sh
+      - name: P1 - old-mod load and registration regression fixtures
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euxo pipefail
+          cargo +1.100.0 build --manifest-path "$HORIZON_DIR/Cargo.toml"             --target-dir "$HORIZON_DIR/target" --profile fast             -p horizon-mod-wasm --features release-verifier --bin nclr-wasm-verify
+          python3 scripts/check-mod-compat.py             --verifier "$HORIZON_DIR/target/fast/nclr-wasm-verify"             --std ios/wasm-std --verbose
+      # Package the manifested compatibility set and verify the final archive
+      # with the production Pulley linker, API checks and a smoke package.
+      - name: Regression - Microsoft account renewal
+        run: bash scripts/test-auth-refresh.sh
+      - name: Regression - frozen SDK real Keystrokes registration
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          probe="$HORIZON_DIR/nclr-legacy-wire-probe"
+          cp -R fixtures/legacy-wire-probe "$probe"
+          cp "$HORIZON_DIR/Cargo.lock" "$probe/Cargo.lock"
+          cargo build --manifest-path "$probe/Cargo.toml" --target-dir "$HORIZON_DIR/target" --profile fast
+          fixture="$root/fixtures/legacy-wire/keystrokes-3.0.1.hmod"
+          executable="$HORIZON_DIR/target/fast/nclr-legacy-wire-probe"
+          export HORIZON_HOME="$RUNNER_TEMP/nclr-compat-home"
+          export HORIZON_LAUNCHER_HOME="$HORIZON_HOME/launcher"
+          export XDG_DATA_HOME="$HORIZON_HOME/data" XDG_CONFIG_HOME="$HORIZON_HOME/config"
+          export HORIZON_NO_AUDIO=1 HORIZON_LAUNCHER_NO_SELF_UPDATE=1
+          mkdir -p "$HORIZON_HOME"
+          cd "$HORIZON_HOME"
+          if NCLR_TEST_DISABLE_LEGACY_IDS=1 "$executable" "$root/ios/wasm-std" "$fixture" > "$RUNNER_TEMP/nclr-compat-before.log" 2>&1; then
+            echo 'Regression fixture did not reproduce the original failure'
+            cat "$RUNNER_TEMP/nclr-compat-before.log"
+            exit 1
+          fi
+          # With legacy ids disabled, the historical std candidate is now refused by
+          # the old-numeric-profile check (the old Decode(Tag(...)) wire decode is
+          # intentionally no longer reached). Print the full log if the reason differs.
+          if ! grep -F 'this historical pre-87f37a std only serves the old numeric-ID profiles' "$RUNNER_TEMP/nclr-compat-before.log"; then
+            echo 'The negative probe did not fail with the expected legacy-profile refusal:'
+            cat "$RUNNER_TEMP/nclr-compat-before.log"
+            exit 1
+          fi
+          if ! "$executable" "$root/ios/wasm-std" "$fixture" > "$RUNNER_TEMP/nclr-compat-after.log" 2>&1; then
+            echo 'The positive Keystrokes probe failed:'
+            cat "$RUNNER_TEMP/nclr-compat-after.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/nclr-compat-after.log"
+      - name: Package NCLR
+        env:
+          HORIZON_264_DIR: ${{ runner.temp }}/horizon-264
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euxo pipefail
+          BUILD_NUMBER="$(TZ=Asia/Shanghai date +%Y%m%d%H%M)" \
+          HORIZON_DIR="$HORIZON_DIR" PROFILE=release \
+            APP_NAME=NCLR \
+            MAIN_SOURCE="$PWD/ios/main_l1.m" \
+            INFO_PLIST="$PWD/ios/Info-launcher.plist" \
+            BUNDLE_ID=dev.zrxmaxlnx.nclr.single \
+            IPA_NAME=NCLR-26.3-26.4.1-experimental.ipa \
+            ICON_DIR="$PWD/ios/icons" \
+            RESOURCE_DIR="" SHIP_BUNDLE="" \
+            WASM_STD_DIR="$PWD/ios/wasm-std" \
+            BUILD_DIR="$PWD/build-nclr" DIST_DIR="$PWD/dist-nclr" \
+            bash ios/build.sh
+          shasum -a 256 dist-nclr/*.ipa > dist-nclr/SHA256SUMS.txt
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NCLR-26.3-26.4.1-experimental
+          path: |
+            dist-nclr/*.ipa
+            dist-nclr/*.manifest.json
+            dist-nclr/SHA256SUMS.txt
+            ${{ runner.temp }}/nclr-compat-before.log
+            ${{ runner.temp }}/nclr-compat-after.log
+          if-no-files-found: error
