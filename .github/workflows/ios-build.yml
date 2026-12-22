@@ -163,9 +163,9 @@ jobs:
         with:
           name: NCLR-26.3-26.4.1-experimental
           path: |
-            dist-nclr/*.ipa
-            dist-nclr/*.manifest.json
-            dist-nclr/SHA256SUMS.txt
+            source/dist-nclr/*.ipa
+            source/dist-nclr/*.manifest.json
+            source/dist-nclr/SHA256SUMS.txt
             ${{ runner.temp }}/nclr-compat-before.log
             ${{ runner.temp }}/nclr-compat-after.log
           if-no-files-found: error
