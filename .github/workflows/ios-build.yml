@@ -53,11 +53,11 @@ jobs:
           toolchain: 1.100.0
           targets: aarch64-apple-ios, wasm32-unknown-unknown
       - name: Enable sccache
-      uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@v0.0.9
       - name: Configure sccache
-      run: |
-      echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-      echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+        run: |
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: Prepare and build vanilla 26.4.1
         env:
           HORIZON_264_DIR: ${{ runner.temp }}/horizon-264
