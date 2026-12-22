@@ -21849,10 +21849,10 @@ index 8f9cea8..ace9dc1 100644
      destination="$HORIZON_DIR/crates/horizon-${module#*:}"
 diff --git a/scripts/prepare-single-264.sh b/scripts/prepare-single-264.sh
 new file mode 100755
-index 0000000..a1a82cc
+index 0000000..fc494d8
 --- /dev/null
 +++ b/scripts/prepare-single-264.sh
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,43 @@
 +#!/bin/bash
 +# Prepare an independent source tree. Never patch a user's existing checkout.
 +set -euo pipefail
@@ -21877,6 +21877,16 @@ index 0000000..a1a82cc
 +# port/ is the source of truth for single.rs (V2.0.5 keyboard stub lives there)
 +cp "$root/port/horizon-ios/src/single.rs" "$stage/crates/horizon-ios/src/single.rs"
 +cp -R "$root/port/winit" "$stage/third_party/winit"
++# Main binary carries its own winit (26.3); duplicate ObjC class names make
++# the runtime keep one copy, routing 26.4.1 UIKit callbacks into the
++# never-launched 26.3 app state. Rename this copy's classes (keep "Winit"
++# substring: launcher identifies the game window by it).
++for f in window view_controller view; do
++  sed -i '' -e 's/"WinitUIWindow"/"NCLR264WinitUIWindow"/' \
++    -e 's/"WinitUIViewController"/"NCLR264WinitUIViewController"/' \
++    -e 's/"WinitUIView"/"NCLR264WinitUIView"/' \
++    "$stage/third_party/winit/src/platform_impl/ios/$f.rs"
++done
 +render="$stage/crates/horizon-client-render/src"
 +mkdir -p "$render/touch/assets" "$render/controlify_assets"
 +cp -R "$root/assets/bedrock-touch/." "$render/touch/assets/"
