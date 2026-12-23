@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15]
+        os: [macos-latest, macos-15, xcode-27, macos-26-intel, macos-15-intel]
     runs-on: ${{ matrix.os }}
     # The clean Xcode 27 release build of horizon-ios exceeded the old
     # 120-minute job budget after ~116 minutes of compilation in run #529.
@@ -31,7 +31,7 @@ jobs:
         working-directory: .
         run: bash restore.sh
       - name: Select Xcode 26.3 on macos-15
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15' || matrix.os == 'macos-15-intel'
         working-directory: .
         run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
       - name: Validate iOS engine features and historical std inventory
