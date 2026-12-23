@@ -4,6 +4,7 @@ on:
   push:
     branches: [singleplayer-ci]
   workflow_dispatch:
+  
 
 permissions:
   contents: read
