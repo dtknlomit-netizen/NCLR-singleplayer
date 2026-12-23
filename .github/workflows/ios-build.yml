@@ -11,7 +11,11 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15]
+    runs-on: ${{ matrix.os }}
     # The clean Xcode 27 release build of horizon-ios exceeded the old
     # 120-minute job budget after ~116 minutes of compilation in run #529.
     # Keep headroom for the static library plus the P1 gates and packaging.
@@ -26,6 +30,10 @@ jobs:
       - name: Restore pinned NCLR sources
         working-directory: .
         run: bash restore.sh
+      - name: Select Xcode 26.3 on macos-15
+        if: matrix.os == 'macos-15'
+        working-directory: .
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
       - name: Validate iOS engine features and historical std inventory
         run: python3 scripts/check-ios-features.py
       - name: Verify Xcode and SDK
@@ -168,7 +176,7 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NCLR-26.3-26.4.1-experimental
+          name: NCLR-26.3-26.4.1-experimental-${{ matrix.os }}
           path: |
             source/dist-nclr/*.ipa
             source/dist-nclr/*.manifest.json
