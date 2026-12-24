@@ -22774,7 +22774,7 @@ index 0000000..5b348ce
 +    }
 +}
 diff --git a/port/winit/src/platform_impl/ios/app_state.rs b/port/winit/src/platform_impl/ios/app_state.rs
-index c5340b0..1849e26 100644
+index c5340b0..3885d5b 100644
 --- a/port/winit/src/platform_impl/ios/app_state.rs
 +++ b/port/winit/src/platform_impl/ios/app_state.rs
 @@ -98,6 +98,17 @@ impl Event<HandlePendingUserEvents> {
@@ -22828,7 +22828,7 @@ index c5340b0..1849e26 100644
              s => bug!("unexpected state {:?}", s),
          };
  
-+        DIAG_EVENTS_CLEARED.fetch_add(1, Ordering::Relaxed);
++        let _ = DIAG_EVENTS_CLEARED.fetch_add(1, Ordering::Relaxed);
          let new = self.control_flow;
          match (old, new) {
              (ControlFlow::Wait, ControlFlow::Wait) => {
@@ -22848,18 +22848,18 @@ index c5340b0..1849e26 100644
              EventWrapper::StaticEvent(event) => {
 +                match &event {
 +                    Event::WindowEvent { event: WindowEvent::Focused(true), .. } => {
-+                        DIAG_FOCUSED_TRUE.fetch_add(1, Ordering::Relaxed);
++                        let _ = DIAG_FOCUSED_TRUE.fetch_add(1, Ordering::Relaxed);
 +                        eprintln!("winit diag: Focused(true)");
 +                    },
 +                    Event::WindowEvent { event: WindowEvent::Focused(false), .. } => {
-+                        DIAG_FOCUSED_FALSE.fetch_add(1, Ordering::Relaxed);
++                        let _ = DIAG_FOCUSED_FALSE.fetch_add(1, Ordering::Relaxed);
 +                        eprintln!("winit diag: Focused(false)");
 +                    },
 +                    Event::WindowEvent { event: WindowEvent::Touch(_), .. } => {
-+                        DIAG_TOUCHES.fetch_add(1, Ordering::Relaxed);
++                        let _ = DIAG_TOUCHES.fetch_add(1, Ordering::Relaxed);
 +                    },
 +                    Event::WindowEvent { event: WindowEvent::RedrawRequested, .. } => {
-+                        DIAG_REDRAWS.fetch_add(1, Ordering::Relaxed);
++                        let _ = DIAG_REDRAWS.fetch_add(1, Ordering::Relaxed);
 +                    },
 +                    _ => {},
 +                }
