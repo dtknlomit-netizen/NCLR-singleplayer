@@ -21612,6 +21612,1299 @@ index 0da683d..3ad1550 100644
          | "AttachedStemBlock"
          | "BarrelBlock"
          | "BaseCoralWallFanBlock"
+diff --git a/port/raw-window-metal-264/.gitignore b/port/raw-window-metal-264/.gitignore
+new file mode 100644
+index 0000000..96ef6c0
+--- /dev/null
++++ b/port/raw-window-metal-264/.gitignore
+@@ -0,0 +1,2 @@
++/target
++Cargo.lock
+diff --git a/port/raw-window-metal-264/CHANGELOG.md b/port/raw-window-metal-264/CHANGELOG.md
+new file mode 100644
+index 0000000..9323843
+--- /dev/null
++++ b/port/raw-window-metal-264/CHANGELOG.md
+@@ -0,0 +1,46 @@
++# Unreleased
++
++# 1.1.0 (2025-01-24)
++
++- Update `objc2` dep to `0.6`.
++- Bump MSRV to 1.71.
++
++# 1.0.0 (2024-09-09)
++
++- Bump Rust Edition from 2018 to 2021.
++- Make `Layer`'s implementation details private; it is now a struct with `as_ptr`, `into_raw` and `is_existing` accessor methods.
++- Add support for tvOS, watchOS and visionOS.
++- Use `objc2` internally.
++- Move `Layer` constructors to the type itself.
++  - `appkit::metal_layer_from_ns_view` is now `Layer::from_ns_view`.
++  - `uikit::metal_layer_from_ui_view` is now `Layer::from_ui_view`.
++
++  `raw-window-handle` types are also no longer exposed directly in the API.
++  This allows us to decouple the library from `raw-window-handle`'s versioning.
++- Added `Layer::from_layer` to construct a `Layer` from a `CALayer` directly.
++- Fixed layers not automatically resizing to match the super layer they were created from.
++
++# 0.4.0 (2023-10-31)
++- Update `raw-window-handle` dep to `0.6.0`.
++- Remove `metal_layer_from_ns_window` and `metal_layer_from_ui_window`.
++
++# 0.3.2 (2023-10-31)
++- Bump version of `cocoa` and `core-graphics` dependencies.
++
++# 0.3.1 (2022-11-25)
++- Only build docs.rs for `darwin` and `ios`.
++
++# 0.3.0 (2022-07-28)
++- Update `raw-window-handle` dep to `0.5.0`.
++
++# 0.2.0 (2021-12-02)
++- Update `raw-window-handle` dep to `0.4.2`. Rename `macos` -> `appkit` and `ios` -> `uikit` following `raw-window-handle`.
++
++# 0.1.2
++- Update `cocoa` and `core-graphics` dependencies.
++
++# 0.1.1
++- iOS: support layer from ui window.
++
++# 0.1.0
++- Initial release! 🎉
+diff --git a/port/raw-window-metal-264/Cargo.toml b/port/raw-window-metal-264/Cargo.toml
+new file mode 100644
+index 0000000..82e3fc0
+--- /dev/null
++++ b/port/raw-window-metal-264/Cargo.toml
+@@ -0,0 +1,68 @@
++[package]
++name = "raw-window-metal"
++# Remember to update html_root_url in lib.rs
++version = "1.1.0"
++license = "MIT OR Apache-2.0"
++edition = "2021"
++description = "Interop library between Metal and raw-window-handle"
++documentation = "https://docs.rs/raw-window-metal"
++repository = "https://github.com/rust-windowing/raw-window-metal"
++readme = "README.md"
++keywords = ["window", "metal", "graphics"]
++categories = ["game-development", "graphics", "os::macos-apis"]
++exclude = [".github/*"]
++# Current, though not specified by policy, see:
++# https://github.com/rust-windowing/raw-window-metal/issues/26
++rust-version = "1.71"
++
++[features]
++default = ["std"]
++std = ["alloc"]
++alloc = []
++
++[target.'cfg(target_vendor = "apple")'.dependencies]
++objc2 = "0.6.0"
++objc2-core-foundation = { version = "0.3.0", default-features = false, features = [
++    "CFCGTypes",
++] }
++objc2-foundation = { version = "0.3.0", default-features = false, features = [
++    "objc2-core-foundation",
++    "NSDictionary",
++    "NSGeometry",
++    "NSKeyValueObserving",
++    "NSObjCRuntime",
++    "NSString",
++    "NSThread",
++    "NSValue",
++] }
++objc2-quartz-core = { version = "0.3.0", default-features = false, features = [
++    "objc2-metal",
++    "objc2-core-foundation",
++    "CALayer",
++    "CAMetalLayer",
++] }
++
++[dev-dependencies]
++raw-window-handle = "0.6.0"
++
++[target.'cfg(target_os = "macos")'.dev-dependencies]
++objc2-app-kit = { version = "0.3.0", default-features = false, features = [
++    "NSResponder",
++    "NSView",
++] }
++
++[target.'cfg(all(target_vendor = "apple", not(target_os = "macos")))'.dev-dependencies]
++objc2-ui-kit = { version = "0.3.0", default-features = false, features = [
++    "UIResponder",
++    "UIView",
++] }
++
++[package.metadata.docs.rs]
++targets = [
++    "x86_64-apple-darwin",
++    "aarch64-apple-darwin",
++    "aarch64-apple-ios",
++    "aarch64-apple-ios-macabi",
++    "x86_64-apple-ios",
++]
++rustdoc-args = ["--cfg", "docsrs"]
+diff --git a/port/raw-window-metal-264/LICENSE-APACHE b/port/raw-window-metal-264/LICENSE-APACHE
+new file mode 100644
+index 0000000..d645695
+--- /dev/null
++++ b/port/raw-window-metal-264/LICENSE-APACHE
+@@ -0,0 +1,202 @@
++
++                                 Apache License
++                           Version 2.0, January 2004
++                        http://www.apache.org/licenses/
++
++   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
++
++   1. Definitions.
++
++      "License" shall mean the terms and conditions for use, reproduction,
++      and distribution as defined by Sections 1 through 9 of this document.
++
++      "Licensor" shall mean the copyright owner or entity authorized by
++      the copyright owner that is granting the License.
++
++      "Legal Entity" shall mean the union of the acting entity and all
++      other entities that control, are controlled by, or are under common
++      control with that entity. For the purposes of this definition,
++      "control" means (i) the power, direct or indirect, to cause the
++      direction or management of such entity, whether by contract or
++      otherwise, or (ii) ownership of fifty percent (50%) or more of the
++      outstanding shares, or (iii) beneficial ownership of such entity.
++
++      "You" (or "Your") shall mean an individual or Legal Entity
++      exercising permissions granted by this License.
++
++      "Source" form shall mean the preferred form for making modifications,
++      including but not limited to software source code, documentation
++      source, and configuration files.
++
++      "Object" form shall mean any form resulting from mechanical
++      transformation or translation of a Source form, including but
++      not limited to compiled object code, generated documentation,
++      and conversions to other media types.
++
++      "Work" shall mean the work of authorship, whether in Source or
++      Object form, made available under the License, as indicated by a
++      copyright notice that is included in or attached to the work
++      (an example is provided in the Appendix below).
++
++      "Derivative Works" shall mean any work, whether in Source or Object
++      form, that is based on (or derived from) the Work and for which the
++      editorial revisions, annotations, elaborations, or other modifications
++      represent, as a whole, an original work of authorship. For the purposes
++      of this License, Derivative Works shall not include works that remain
++      separable from, or merely link (or bind by name) to the interfaces of,
++      the Work and Derivative Works thereof.
++
++      "Contribution" shall mean any work of authorship, including
++      the original version of the Work and any modifications or additions
++      to that Work or Derivative Works thereof, that is intentionally
++      submitted to Licensor for inclusion in the Work by the copyright owner
++      or by an individual or Legal Entity authorized to submit on behalf of
++      the copyright owner. For the purposes of this definition, "submitted"
++      means any form of electronic, verbal, or written communication sent
++      to the Licensor or its representatives, including but not limited to
++      communication on electronic mailing lists, source code control systems,
++      and issue tracking systems that are managed by, or on behalf of, the
++      Licensor for the purpose of discussing and improving the Work, but
++      excluding communication that is conspicuously marked or otherwise
++      designated in writing by the copyright owner as "Not a Contribution."
++
++      "Contributor" shall mean Licensor and any individual or Legal Entity
++      on behalf of whom a Contribution has been received by Licensor and
++      subsequently incorporated within the Work.
++
++   2. Grant of Copyright License. Subject to the terms and conditions of
++      this License, each Contributor hereby grants to You a perpetual,
++      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++      copyright license to reproduce, prepare Derivative Works of,
++      publicly display, publicly perform, sublicense, and distribute the
++      Work and such Derivative Works in Source or Object form.
++
++   3. Grant of Patent License. Subject to the terms and conditions of
++      this License, each Contributor hereby grants to You a perpetual,
++      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++      (except as stated in this section) patent license to make, have made,
++      use, offer to sell, sell, import, and otherwise transfer the Work,
++      where such license applies only to those patent claims licensable
++      by such Contributor that are necessarily infringed by their
++      Contribution(s) alone or by combination of their Contribution(s)
++      with the Work to which such Contribution(s) was submitted. If You
++      institute patent litigation against any entity (including a
++      cross-claim or counterclaim in a lawsuit) alleging that the Work
++      or a Contribution incorporated within the Work constitutes direct
++      or contributory patent infringement, then any patent licenses
++      granted to You under this License for that Work shall terminate
++      as of the date such litigation is filed.
++
++   4. Redistribution. You may reproduce and distribute copies of the
++      Work or Derivative Works thereof in any medium, with or without
++      modifications, and in Source or Object form, provided that You
++      meet the following conditions:
++
++      (a) You must give any other recipients of the Work or
++          Derivative Works a copy of this License; and
++
++      (b) You must cause any modified files to carry prominent notices
++          stating that You changed the files; and
++
++      (c) You must retain, in the Source form of any Derivative Works
++          that You distribute, all copyright, patent, trademark, and
++          attribution notices from the Source form of the Work,
++          excluding those notices that do not pertain to any part of
++          the Derivative Works; and
++
++      (d) If the Work includes a "NOTICE" text file as part of its
++          distribution, then any Derivative Works that You distribute must
++          include a readable copy of the attribution notices contained
++          within such NOTICE file, excluding those notices that do not
++          pertain to any part of the Derivative Works, in at least one
++          of the following places: within a NOTICE text file distributed
++          as part of the Derivative Works; within the Source form or
++          documentation, if provided along with the Derivative Works; or,
++          within a display generated by the Derivative Works, if and
++          wherever such third-party notices normally appear. The contents
++          of the NOTICE file are for informational purposes only and
++          do not modify the License. You may add Your own attribution
++          notices within Derivative Works that You distribute, alongside
++          or as an addendum to the NOTICE text from the Work, provided
++          that such additional attribution notices cannot be construed
++          as modifying the License.
++
++      You may add Your own copyright statement to Your modifications and
++      may provide additional or different license terms and conditions
++      for use, reproduction, or distribution of Your modifications, or
++      for any such Derivative Works as a whole, provided Your use,
++      reproduction, and distribution of the Work otherwise complies with
++      the conditions stated in this License.
++
++   5. Submission of Contributions. Unless You explicitly state otherwise,
++      any Contribution intentionally submitted for inclusion in the Work
++      by You to the Licensor shall be under the terms and conditions of
++      this License, without any additional terms or conditions.
++      Notwithstanding the above, nothing herein shall supersede or modify
++      the terms of any separate license agreement you may have executed
++      with Licensor regarding such Contributions.
++
++   6. Trademarks. This License does not grant permission to use the trade
++      names, trademarks, service marks, or product names of the Licensor,
++      except as required for reasonable and customary use in describing the
++      origin of the Work and reproducing the content of the NOTICE file.
++
++   7. Disclaimer of Warranty. Unless required by applicable law or
++      agreed to in writing, Licensor provides the Work (and each
++      Contributor provides its Contributions) on an "AS IS" BASIS,
++      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
++      implied, including, without limitation, any warranties or conditions
++      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
++      PARTICULAR PURPOSE. You are solely responsible for determining the
++      appropriateness of using or redistributing the Work and assume any
++      risks associated with Your exercise of permissions under this License.
++
++   8. Limitation of Liability. In no event and under no legal theory,
++      whether in tort (including negligence), contract, or otherwise,
++      unless required by applicable law (such as deliberate and grossly
++      negligent acts) or agreed to in writing, shall any Contributor be
++      liable to You for damages, including any direct, indirect, special,
++      incidental, or consequential damages of any character arising as a
++      result of this License or out of the use or inability to use the
++      Work (including but not limited to damages for loss of goodwill,
++      work stoppage, computer failure or malfunction, or any and all
++      other commercial damages or losses), even if such Contributor
++      has been advised of the possibility of such damages.
++
++   9. Accepting Warranty or Additional Liability. While redistributing
++      the Work or Derivative Works thereof, You may choose to offer,
++      and charge a fee for, acceptance of support, warranty, indemnity,
++      or other liability obligations and/or rights consistent with this
++      License. However, in accepting such obligations, You may act only
++      on Your own behalf and on Your sole responsibility, not on behalf
++      of any other Contributor, and only if You agree to indemnify,
++      defend, and hold each Contributor harmless for any liability
++      incurred by, or claims asserted against, such Contributor by reason
++      of your accepting any such warranty or additional liability.
++
++   END OF TERMS AND CONDITIONS
++
++   APPENDIX: How to apply the Apache License to your work.
++
++      To apply the Apache License to your work, attach the following
++      boilerplate notice, with the fields enclosed by brackets "[]"
++      replaced with your own identifying information. (Don't include
++      the brackets!)  The text should be enclosed in the appropriate
++      comment syntax for the file format. We also recommend that a
++      file or class name and description of purpose be included on the
++      same "printed page" as the copyright notice for easier
++      identification within third-party archives.
++
++   Copyright [yyyy] [name of copyright owner]
++
++   Licensed under the Apache License, Version 2.0 (the "License");
++   you may not use this file except in compliance with the License.
++   You may obtain a copy of the License at
++
++       http://www.apache.org/licenses/LICENSE-2.0
++
++   Unless required by applicable law or agreed to in writing, software
++   distributed under the License is distributed on an "AS IS" BASIS,
++   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++   See the License for the specific language governing permissions and
++   limitations under the License.
+diff --git a/port/raw-window-metal-264/LICENSE-MIT b/port/raw-window-metal-264/LICENSE-MIT
+new file mode 100644
+index 0000000..969d061
+--- /dev/null
++++ b/port/raw-window-metal-264/LICENSE-MIT
+@@ -0,0 +1,17 @@
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/port/raw-window-metal-264/README.md b/port/raw-window-metal-264/README.md
+new file mode 100644
+index 0000000..dc3de9a
+--- /dev/null
++++ b/port/raw-window-metal-264/README.md
+@@ -0,0 +1,47 @@
++
++<h1 align="center">raw-window-metal</h1>
++<p align="center">
++    <a href="https://crates.io/crates/raw-window-metal">
++      <img src="https://img.shields.io/crates/v/raw-window-metal?style=flat-square" alt = "crates.io">
++    </a>
++    <a href="https://docs.rs/raw-window-metal">
++      <img src="https://docs.rs/raw-window-metal/badge.svg?style=flat-square" alt="docs">
++    </a>
++    <a href="https://github.com/rust-windowing/raw-window-metal/actions">
++      <img src="https://github.com/rust-windowing/raw-window-metal/workflows/macos/badge.svg?style=flat" alt="ci - macos">
++    </a>
++    <a href="https://github.com/rust-windowing/raw-window-metal/actions">
++      <img src="https://github.com/rust-windowing/raw-window-metal/workflows/ios/badge.svg?style=flat" alt="ci - ios">
++    </a>
++    <br>
++    <a href="LICENSE-MIT">
++      <img src="https://img.shields.io/badge/license-MIT-green.svg?style=flat-square" alt="License - MIT">
++    </a>
++    <a href="LICENSE-APACHE">
++      <img src="https://img.shields.io/badge/license-APACHE2-green.svg?style=flat-square" alt="License - Apache2">
++    </a>
++</p>
++
++Interoperability library for Metal and [`raw-window-handle`](https://github.com/rust-windowing/raw-window-handle) for surface creation.
++
++`CAMetalLayer` is the common entrypoint for graphics APIs (e.g `gfx` or `MoltenVK`), but the handles provided by window libraries may not include such a layer.
++This library may extract either this layer or allocate a new one.
++
++```console
++cargo add raw-window-metal
++```
++
++See [the docs](https://docs.rs/raw-window-metal) for examples and further information.
++
++## License
++
++Licensed under either of
++
++* Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
++* MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
++
++at your option.
++
++## Contribution
++
++Unless you explicitly state otherwise, any Contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+diff --git a/port/raw-window-metal-264/src/lib.rs b/port/raw-window-metal-264/src/lib.rs
+new file mode 100644
+index 0000000..0b29f10
+--- /dev/null
++++ b/port/raw-window-metal-264/src/lib.rs
+@@ -0,0 +1,485 @@
++//! # Interop between Metal and [`raw-window-handle`]
++//!
++//! Helpers for constructing a [`CAMetalLayer`] from a handle given by [`raw-window-handle`]. See
++//! the [`Layer`] type for the full API.
++//!
++//! [`raw-window-handle`]: https://crates.io/crates/raw-window-handle
++//!
++//!
++//! ## Example
++//!
++//! Create a layer from a window that implements [`HasWindowHandle`].
++//!
++//! ```
++//! use objc2::rc::Retained;
++//! use objc2_quartz_core::CAMetalLayer;
++//! use raw_window_handle::{RawWindowHandle, HasWindowHandle};
++//! use raw_window_metal::Layer;
++//! #
++//! # let mtm = objc2::MainThreadMarker::new().expect("doc tests to run on main thread");
++//! #
++//! # #[cfg(target_os = "macos")]
++//! # let view = unsafe { objc2_app_kit::NSView::new(mtm) };
++//! # #[cfg(target_os = "macos")]
++//! # let handle = RawWindowHandle::AppKit(raw_window_handle::AppKitWindowHandle::new(std::ptr::NonNull::from(&*view).cast()));
++//! #
++//! # #[cfg(not(target_os = "macos"))]
++//! # let view = unsafe { objc2_ui_kit::UIView::new(mtm) };
++//! # #[cfg(not(target_os = "macos"))]
++//! # let handle = RawWindowHandle::UiKit(raw_window_handle::UiKitWindowHandle::new(std::ptr::NonNull::from(&*view).cast()));
++//! # let window = unsafe { raw_window_handle::WindowHandle::borrow_raw(handle) };
++//!
++//! let layer = match window.window_handle().expect("handle available").as_raw() {
++//!     // SAFETY: The handle is a valid `NSView` because it came from `WindowHandle<'_>`.
++//!     RawWindowHandle::AppKit(handle) => unsafe { Layer::from_ns_view(handle.ns_view) },
++//!     // SAFETY: The handle is a valid `UIView` because it came from `WindowHandle<'_>`.
++//!     RawWindowHandle::UiKit(handle) => unsafe { Layer::from_ui_view(handle.ui_view) },
++//!     _ => panic!("unsupported handle"),
++//! };
++//! let layer: *mut CAMetalLayer = layer.into_raw().as_ptr().cast();
++//! // SAFETY: The pointer is a valid `CAMetalLayer`, and because we consumed `Layer` with
++//! // `into_raw`, the pointer has +1 retain count.
++//! let layer = unsafe { Retained::from_raw(layer).unwrap() };
++//!
++//! // Use `CAMetalLayer` here.
++//! ```
++//!
++//! [`HasWindowHandle`]: https://docs.rs/raw-window-handle/0.6.2/raw_window_handle/trait.HasWindowHandle.html
++//!
++//!
++//! ## Semantics
++//!
++//! As the user of this crate, you are likely creating a library yourself, and need to interface
++//! with a layer provided by a windowing library like Winit or SDL.
++//!
++//! In that sense, when the user hands your library a view or a layer via. `raw-window-handle`, they
++//! likely expect you to render into it. You should freely do that, but you should refrain from
++//! doing things like resizing the layer by changing its `bounds`, changing its `contentsGravity`,
++//! `opacity`, and similar such properties; semantically, these are things that are "outside" of
++//! your library's control, and interferes with the platforms normal handling of such things (i.e.
++//! the user creating a `MTKView`, and placing it inside a `NSStackView`. In such cases, you should
++//! not change the bounds of the view, as that will be done automatically at a "higher" level).
++//!
++//! Properties specific to `CAMetalLayer` like `drawableSize`, `colorspace` and so on probably _are_
++//! fine to change, because these are properties that the user _expects_ your library to change when
++//! they've given it to you (and they won't be changed by e.g. the layer being inside a stack view).
++//!
++//!
++//! ## Reasoning behind creating a sublayer
++//!
++//! If a view does not have a `CAMetalLayer` as the root layer (as is the default for most views),
++//! then we're in a bit of a tricky position! We cannot use the existing layer with Metal, so we
++//! must do something else. There are a few options:
++//!
++//! 1. Panic, and require the user to pass a view with a `CAMetalLayer` layer.
++//!
++//!    While this would "work", it doesn't solve the problem, and instead passes the ball onwards to
++//!    the user and ecosystem to figure it out.
++//!
++//! 2. Override the existing layer with a newly created layer.
++//!
++//!    If we overlook that this does not work in UIKit since `UIView`'s `layer` is `readonly`, and
++//!    that as such we will need to do something different there anyhow, this is actually a fairly
++//!    good solution, and was what the original implementation did.
++//!
++//!    It has some problems though, due to:
++//!
++//!    a. Consumers of `raw-window-metal` like Wgpu and Ash in their API design choosing not to
++//!       register a callback with `-[CALayerDelegate displayLayer:]`, but instead leaves it up to
++//!       the user to figure out when to redraw. That is, they rely on other libraries' callbacks
++//!       telling them when to render.
++//!
++//!       (If you were to make an API only for Metal, you would probably make the user provide a
++//!       `render` closure that'd be called in the right situations).
++//!
++//!    b. Overwriting the `layer` on `NSView` makes the view "layer-hosting", see [wantsLayer],
++//!       which disables drawing functionality on the view like `drawRect:`/`updateLayer`.
++//!
++//!    These two in combination makes it basically impossible for crates like Winit to provide a
++//!    robust rendering callback that integrates with the system's built-in mechanisms for
++//!    redrawing, exactly because overwriting the layer would be disabling those mechanisms!
++//!
++//!    [wantsLayer]: https://developer.apple.com/documentation/appkit/nsview/1483695-wantslayer?language=objc
++//!
++//! 3. Create a sublayer.
++//!
++//!    `CALayer` has the concept of "sublayers", which we can use instead of overriding the layer.
++//!
++//!    This is also the recommended solution on UIKit, so it's nice that we can use the same
++//!    implementation regardless of operating system.
++//!
++//!    It _might_, however, perform ever so slightly worse than overriding the layer directly.
++//!
++//! 4. Create a new `MTKView` (or a custom view), and add it as a subview.
++//!
++//!    Similar to creating a sublayer (see above), but also provides a bunch of event handling that
++//!    we don't need.
++//!
++//! Option 3 seems like the most robust solution, so this is what this crate does.
++//!
++//! Now we have another problem though: The `bounds` and `contentsScale` of sublayers are not
++//! automatically updated from the super layer.
++//!
++//! We could again choose to let that be up to the user of our crate, but that would be very
++//! cumbersome. Instead, this crate registers the necessary observers to make the sublayer track the
++//! size and scale factor of its super layer automatically. This makes it extra important that you
++//! do not modify common `CALayer` properties of the layer that `raw-window-metal` creates, since
++//! they may just end up being overwritten (see also "Semantics" above).
++
++#![no_std]
++#![cfg(target_vendor = "apple")]
++#![cfg_attr(docsrs, feature(doc_auto_cfg, doc_cfg_hide), doc(cfg_hide(doc)))]
++#![deny(unsafe_op_in_unsafe_fn)]
++#![warn(clippy::undocumented_unsafe_blocks)]
++// Update in Cargo.toml as well.
++#![doc(html_root_url = "https://docs.rs/raw-window-metal/1.1.0")]
++
++mod observer;
++
++use core::ffi::{c_void, CStr};
++use core::hash;
++use core::panic::{RefUnwindSafe, UnwindSafe};
++use core::ptr::NonNull;
++
++use objc2::rc::Retained;
++use objc2::runtime::AnyClass;
++use objc2::{msg_send, ClassType, MainThreadMarker, Message};
++use objc2_foundation::{NSObject, NSObjectProtocol};
++use objc2_quartz_core::{CALayer, CAMetalLayer};
++
++use crate::observer::ObserverLayer;
++
++#[cfg(not(feature = "alloc"))]
++compile_error!("The `alloc` feature must currently be enabled.");
++
++#[cfg(not(feature = "std"))]
++compile_error!("The `std` feature must currently be enabled.");
++
++/// A wrapper around [`CAMetalLayer`].
++#[doc(alias = "CAMetalLayer")]
++#[derive(Debug, Clone)]
++pub struct Layer {
++    layer: Retained<CAMetalLayer>,
++    pre_existing: bool,
++}
++
++impl PartialEq for Layer {
++    #[inline]
++    fn eq(&self, other: &Self) -> bool {
++        self.layer.eq(&other.layer)
++    }
++}
++
++impl Eq for Layer {}
++
++impl hash::Hash for Layer {
++    #[inline]
++    fn hash<H: hash::Hasher>(&self, state: &mut H) {
++        self.layer.hash(state);
++    }
++}
++
++// SAFETY: `CAMetalLayer` is thread safe, like most things in Core Animation, see:
++// https://developer.apple.com/documentation/quartzcore/catransaction/1448267-lock?language=objc
++// https://stackoverflow.com/questions/76250226/how-to-render-content-of-calayer-on-a-background-thread
++//
++// TODO(madsmtm): Move this to `objc2-quartz-core`.
++unsafe impl Send for Layer {}
++// SAFETY: Same as above.
++unsafe impl Sync for Layer {}
++
++// Layer methods may panic, but that won't leave the layer in an invalid state.
++//
++// TODO(madsmtm): Move this to `objc2-quartz-core`.
++impl UnwindSafe for Layer {}
++impl RefUnwindSafe for Layer {}
++
++impl Layer {
++    /// Get a pointer to the underlying [`CAMetalLayer`].
++    ///
++    /// The pointer is valid for at least as long as the [`Layer`] is valid, but can be extended by
++    /// retaining it.
++    ///
++    /// You should usually not change general `CALayer` properties like `bounds`, `contentsScale`
++    /// and so on of this layer, but instead modify the layer that it was created from.
++    ///
++    /// You can safely modify `CAMetalLayer` properties like `drawableSize` to match your needs,
++    /// though beware that if it does not match the actual size of the layer, the contents will be
++    /// scaled.
++    ///
++    ///
++    /// # Example
++    ///
++    /// ```no_run
++    /// use objc2_quartz_core::CAMetalLayer;
++    /// use raw_window_metal::Layer;
++    ///
++    /// let layer: Layer;
++    /// # layer = unimplemented!();
++    ///
++    /// // SAFETY: The pointer is a valid `CAMetalLayer`.
++    /// let layer: &CAMetalLayer = unsafe { layer.as_ptr().cast().as_ref() };
++    ///
++    /// // Use the `CAMetalLayer` here.
++    /// ```
++    #[inline]
++    pub fn as_ptr(&self) -> NonNull<c_void> {
++        let ptr: *const CAMetalLayer = Retained::as_ptr(&self.layer);
++        // Unwrap is fine, `Retained` stores a non-null pointer
++        NonNull::new(ptr as *mut _).unwrap()
++    }
++
++    /// Consume the layer, and return a pointer with +1 retain count to the underlying
++    /// [`CAMetalLayer`].
++    ///
++    /// After calling this function, the caller is responsible for releasing the pointer, otherwise
++    /// the layer will be leaked.
++    ///
++    ///
++    /// # Example
++    ///
++    /// Convert a layer to a [`Retained`] `CAMetalLayer`.
++    ///
++    /// ```no_run
++    /// use objc2::rc::Retained;
++    /// use objc2_quartz_core::CAMetalLayer;
++    /// use raw_window_metal::Layer;
++    ///
++    /// let layer: Layer;
++    /// # layer = unimplemented!();
++    ///
++    /// let layer: *mut CAMetalLayer = layer.into_raw().as_ptr().cast();
++    /// // SAFETY: The pointer is a valid `CAMetalLayer`, and because we consumed `Layer` with
++    /// // `into_raw`, the pointer has +1 retain count.
++    /// let layer = unsafe { Retained::from_raw(layer).unwrap() };
++    ///
++    /// // Use the `CAMetalLayer` here.
++    /// ```
++    #[inline]
++    pub fn into_raw(self) -> NonNull<c_void> {
++        // Unwrap is fine, `Retained` stores a non-null pointer
++        NonNull::new(Retained::into_raw(self.layer).cast()).unwrap()
++    }
++
++    /// If `raw-window-metal` created a new [`CAMetalLayer`] for you, this returns `false`.
++    ///
++    /// This may be useful if you want to override some part of `raw-window-metal`'s behaviour, and
++    /// need to do so based on whether it ended up creating a layer or not.
++    ///
++    /// You should try to avoid this, and instead:
++    /// - Modify `CALayer` properties on the layer that you created this from.
++    /// - Modify `CAMetalLayer` properties on the layer returned from `as_ptr`.
++    #[inline]
++    pub fn pre_existing(&self) -> bool {
++        self.pre_existing
++    }
++
++    /// Get or create a new `CAMetalLayer` from the given `CALayer`.
++    ///
++    /// If the given layer is a `CAMetalLayer`, this will simply return that layer. If not, a new
++    /// `CAMetalLayer` is created and inserted as a sublayer, and then configured such that it will
++    /// have the same bounds and scale factor as the given layer.
++    ///
++    ///
++    /// # Safety
++    ///
++    /// The given layer pointer must be a valid instance of `CALayer`.
++    ///
++    ///
++    /// # Examples
++    ///
++    /// Create a new layer from a `CAMetalLayer`.
++    ///
++    /// ```
++    /// use std::ptr::NonNull;
++    /// use objc2_quartz_core::CAMetalLayer;
++    /// use raw_window_metal::Layer;
++    ///
++    /// let layer = unsafe { CAMetalLayer::new() };
++    /// let ptr: NonNull<CAMetalLayer> = NonNull::from(&*layer);
++    ///
++    /// let layer = unsafe { Layer::from_ca_layer(ptr.cast()) };
++    /// assert!(layer.pre_existing());
++    /// ```
++    ///
++    /// Create a `CAMetalLayer` sublayer in a `CALayer`.
++    ///
++    /// ```
++    /// use std::ptr::NonNull;
++    /// use objc2_quartz_core::CALayer;
++    /// use raw_window_metal::Layer;
++    ///
++    /// let layer = CALayer::new();
++    /// let ptr: NonNull<CALayer> = NonNull::from(&*layer);
++    ///
++    /// let layer = unsafe { Layer::from_ca_layer(ptr.cast()) };
++    /// assert!(!layer.pre_existing());
++    /// ```
++    pub unsafe fn from_ca_layer(layer_ptr: NonNull<c_void>) -> Self {
++        // SAFETY: Caller ensures that the pointer is a valid `CALayer`.
++        let root_layer: &CALayer = unsafe { layer_ptr.cast().as_ref() };
++
++        // Debug check that the given layer actually _is_ a CALayer.
++        if cfg!(debug_assertions) {
++            assert!(
++                root_layer.isKindOfClass(CALayer::class()),
++                "view was not a valid CALayer"
++            );
++        }
++
++        if let Some(layer) = root_layer.downcast_ref::<CAMetalLayer>() {
++            Layer {
++                layer: layer.retain(),
++                pre_existing: true,
++            }
++        } else {
++            let layer = ObserverLayer::new(root_layer);
++            Layer {
++                layer: layer.into_super(),
++                pre_existing: false,
++            }
++        }
++    }
++
++    fn from_retained_layer(root_layer: Retained<CALayer>) -> Self {
++        match root_layer.downcast::<CAMetalLayer>() {
++            Ok(layer) => Layer {
++                layer,
++                pre_existing: true,
++            },
++            Err(root_layer) => {
++                let layer = ObserverLayer::new(&root_layer);
++                Layer {
++                    layer: layer.into_super(),
++                    pre_existing: false,
++                }
++            }
++        }
++    }
++
++    /// Get or create a new `CAMetalLayer` from the given `NSView`.
++    ///
++    /// If the given view is not [layer-backed], it will be made so.
++    ///
++    /// If the given view has a `CAMetalLayer` as the root layer (which can happen for example if
++    /// the view has overwritten `-[NSView layerClass]` or the view is `MTKView`) this will simply
++    /// return that layer. If not, a new `CAMetalLayer` is created and inserted as a sublayer into
++    /// the view's layer, and then configured such that it will have the same bounds and scale
++    /// factor as the given view.
++    ///
++    ///
++    /// # Panics
++    ///
++    /// Panics if called from a thread that is not the main thread.
++    ///
++    ///
++    /// # Safety
++    ///
++    /// The given view pointer must be a valid instance of `NSView`.
++    ///
++    ///
++    /// # Example
++    ///
++    /// Construct a layer from an [`AppKitWindowHandle`].
++    ///
++    /// ```
++    /// use raw_window_handle::AppKitWindowHandle;
++    /// use raw_window_metal::Layer;
++    ///
++    /// let handle: AppKitWindowHandle;
++    /// # let mtm = objc2::MainThreadMarker::new().expect("doc tests to run on main thread");
++    /// # #[cfg(target_os = "macos")]
++    /// # let view = unsafe { objc2_app_kit::NSView::new(mtm) };
++    /// # #[cfg(target_os = "macos")]
++    /// # { handle = AppKitWindowHandle::new(std::ptr::NonNull::from(&*view).cast()) };
++    /// # #[cfg(not(target_os = "macos"))]
++    /// # { handle = unimplemented!() };
++    /// let layer = unsafe { Layer::from_ns_view(handle.ns_view) };
++    /// ```
++    ///
++    /// [layer-backed]: https://developer.apple.com/documentation/appkit/nsview/1483695-wantslayer?language=objc
++    /// [`AppKitWindowHandle`]: https://docs.rs/raw-window-handle/0.6.2/raw_window_handle/struct.AppKitWindowHandle.html
++    pub unsafe fn from_ns_view(ns_view_ptr: NonNull<c_void>) -> Self {
++        let _mtm = MainThreadMarker::new().expect("can only access NSView on the main thread");
++
++        // SAFETY: Caller ensures that the pointer is a valid `NSView`.
++        //
++        // We use `NSObject` here to avoid importing `objc2-app-kit`.
++        let ns_view: &NSObject = unsafe { ns_view_ptr.cast().as_ref() };
++
++        // Debug check that the given view actually _is_ a NSView.
++        if cfg!(debug_assertions) {
++            // Load the class at runtime (instead of using `class!`)
++            // to ensure that this still works if AppKit isn't linked.
++            let cls = AnyClass::get(CStr::from_bytes_with_nul(b"NSView\0").unwrap()).unwrap();
++            assert!(ns_view.isKindOfClass(cls), "view was not a valid NSView");
++        }
++
++        // Force the view to become layer backed
++        // SAFETY: The signature of `NSView::setWantsLayer` is correctly specified.
++        let _: () = unsafe { msg_send![ns_view, setWantsLayer: true] };
++
++        // SAFETY: `-[NSView layer]` returns an optional `CALayer`
++        let root_layer: Option<Retained<CALayer>> = unsafe { msg_send![ns_view, layer] };
++        let root_layer = root_layer.expect("failed making the view layer-backed");
++
++        Self::from_retained_layer(root_layer)
++    }
++
++    /// Get or create a new `CAMetalLayer` from the given `UIView`.
++    ///
++    /// If the given view has a `CAMetalLayer` as the root layer (which can happen for example if
++    /// the view has overwritten `-[UIView layerClass]` or the view is `MTKView`) this will simply
++    /// return that layer. If not, a new `CAMetalLayer` is created and inserted as a sublayer into
++    /// the view's layer, and then configured such that it will have the same bounds and scale
++    /// factor as the given view.
++    ///
++    ///
++    /// # Panics
++    ///
++    /// Panics if called from a thread that is not the main thread.
++    ///
++    ///
++    /// # Safety
++    ///
++    /// The given view pointer must be a valid instance of `UIView`.
++    ///
++    ///
++    /// # Example
++    ///
++    /// Construct a layer from a [`UiKitWindowHandle`].
++    ///
++    /// ```no_run
++    /// use raw_window_handle::UiKitWindowHandle;
++    /// use raw_window_metal::Layer;
++    ///
++    /// let handle: UiKitWindowHandle;
++    /// # handle = unimplemented!();
++    /// let layer = unsafe { Layer::from_ui_view(handle.ui_view) };
++    /// ```
++    ///
++    /// [`UiKitWindowHandle`]: https://docs.rs/raw-window-handle/0.6.2/raw_window_handle/struct.UiKitWindowHandle.html
++    pub unsafe fn from_ui_view(ui_view_ptr: NonNull<c_void>) -> Self {
++        let _mtm = MainThreadMarker::new().expect("can only access UIView on the main thread");
++
++        // SAFETY: Caller ensures that the pointer is a valid `UIView`.
++        //
++        // We use `NSObject` here to avoid importing `objc2-ui-kit`.
++        let ui_view: &NSObject = unsafe { ui_view_ptr.cast().as_ref() };
++
++        // Debug check that the given view actually _is_ a UIView.
++        if cfg!(debug_assertions) {
++            // Load the class at runtime (instead of using `class!`)
++            // to ensure that this still works if UIKit isn't linked.
++            let cls = AnyClass::get(CStr::from_bytes_with_nul(b"UIView\0").unwrap()).unwrap();
++            assert!(ui_view.isKindOfClass(cls), "view was not a valid UIView");
++        }
++
++        // SAFETY: `-[UIView layer]` returns a non-optional `CALayer`
++        let root_layer: Retained<CALayer> = unsafe { msg_send![ui_view, layer] };
++
++        // Unlike on macOS, we cannot replace the main view as `UIView` does
++        // not allow it (when `NSView` does).
++        Self::from_retained_layer(root_layer)
++    }
++}
+diff --git a/port/raw-window-metal-264/src/observer.rs b/port/raw-window-metal-264/src/observer.rs
+new file mode 100644
+index 0000000..5b348ce
+--- /dev/null
++++ b/port/raw-window-metal-264/src/observer.rs
+@@ -0,0 +1,246 @@
++use core::ffi::c_void;
++use objc2::rc::{Retained, Weak};
++use objc2::runtime::{AnyClass, AnyObject};
++use objc2::{define_class, msg_send, AllocAnyThread, ClassType, DefinedClass};
++use objc2_foundation::{
++    ns_string, NSDictionary, NSKeyValueChangeKey, NSKeyValueChangeNewKey,
++    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSString,
++    NSValue,
++};
++use objc2_quartz_core::{CALayer, CAMetalLayer};
++
++define_class!(
++    /// A `CAMetalLayer` layer that will automatically update its bounds and scale factor to match
++    /// its super layer.
++    ///
++    /// We do this by subclassing, to allow the user to just store the layer as
++    /// `Retained<CAMetalLayer>`, and still have our observers work.
++    ///
++    /// See the documentation on Key-Value Observing for details on how this works in general:
++    /// <https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/KeyValueObserving/KeyValueObserving.html>
++    //
++    // SAFETY:
++    // - The superclass CAMetalLayer does not have any subclassing requirements.
++    // - CustomLayer implements `Drop` and ensures that:
++    //   - It does not call an overridden method.
++    //   - It does not `retain` itself.
++    #[unsafe(super(CAMetalLayer))]
++    #[name = "NCLR264RawWindowMetalLayer"]
++    #[ivars = Weak<CALayer>]
++    pub(crate) struct ObserverLayer;
++
++    // `NSKeyValueObserving` category.
++    //
++    // SAFETY: The method is correctly defined.
++    impl ObserverLayer {
++        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
++        fn _observe_value(
++            &self,
++            key_path: Option<&NSString>,
++            object: Option<&AnyObject>,
++            change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>,
++            context: *mut c_void,
++        ) {
++            self.observe_value(key_path, object, change, context);
++        }
++    }
++);
++
++impl Drop for ObserverLayer {
++    fn drop(&mut self) {
++        // It is possible for the root layer to be de-allocated before the custom layer.
++        //
++        // In that case, the observer is already de-registered, and so we don't need to do anything.
++        //
++        // We use a weak variable here to avoid issues if the layer was removed from the super
++        // layer, and then later de-allocated, without de-registering these observers.
++        if let Some(root_layer) = self.ivars().load() {
++            // SAFETY: The observer is registered for these key paths in `new`.
++            unsafe {
++                root_layer.removeObserver_forKeyPath(self, ns_string!("contentsScale"));
++                root_layer.removeObserver_forKeyPath(self, ns_string!("bounds"));
++            }
++        }
++    }
++}
++
++impl ObserverLayer {
++    /// The context pointer, to differentiate between key-value observing registered by this class,
++    /// and the superclass.
++    fn context() -> *mut c_void {
++        ObserverLayer::class() as *const AnyClass as *mut c_void
++    }
++
++    /// Create a new custom layer that tracks parameters from the given super layer.
++    pub fn new(root_layer: &CALayer) -> Retained<Self> {
++        let this = Self::alloc().set_ivars(Weak::new(root_layer));
++        // SAFETY: Initializing `CAMetalLayer` is safe.
++        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
++
++        // Add the layer as a sublayer of the root layer.
++        root_layer.addSublayer(&this);
++
++        // Do not use auto-resizing mask.
++        //
++        // This is done to work around a bug in macOS 14 and above, where views using auto layout
++        // may end up setting fractional values as the bounds, and that in turn doesn't propagate
++        // properly through the auto-resizing mask and with contents gravity.
++        //
++        // Instead, we keep the bounds of the layer in sync with the root layer using an observer,
++        // see below.
++        //
++        // this.setAutoresizingMask(kCALayerHeightSizable | kCALayerWidthSizable);
++
++        // AppKit / UIKit automatically sets the correct scale factor and bounds for layers attached
++        // to a view. Our layer, however, is not directly attached to a view, and so we need to
++        // observe changes to the root layer's parameters, and apply them to our layer.
++        //
++        // Note the use of `NSKeyValueObservingOptionInitial` to also set the initial values here.
++        //
++        // Note that for AppKit, we _could_ make the layer match the window by adding a delegate on
++        // the layer with the `layer:shouldInheritContentsScale:fromWindow:` method returning `true`
++        // - this tells the system to automatically update the scale factor when it changes on a
++        // window. But this wouldn't support headless rendering very well, and doesn't work on UIKit
++        // anyhow, so we might as well just always use the observer technique.
++        //
++        // SAFETY: Observer deregistered in `Drop` before the observer object is deallocated.
++        unsafe {
++            root_layer.addObserver_forKeyPath_options_context(
++                &this,
++                ns_string!("contentsScale"),
++                NSKeyValueObservingOptions::New | NSKeyValueObservingOptions::Initial,
++                ObserverLayer::context(),
++            );
++            root_layer.addObserver_forKeyPath_options_context(
++                &this,
++                ns_string!("bounds"),
++                NSKeyValueObservingOptions::New | NSKeyValueObservingOptions::Initial,
++                ObserverLayer::context(),
++            );
++        }
++
++        // The default content gravity (`kCAGravityResize`) is a fine choice for most applications,
++        // as it masks / alleviates issues with resizing and behaves better when moving the window
++        // between monitors, so we won't modify that.
++        //
++        // Unfortunately, it may also make it harder to debug resize issues, swap this for
++        // `kCAGravityTopLeft` instead when doing so.
++        //
++        // this.setContentsGravity(unsafe { kCAGravityResize });
++
++        this
++    }
++
++    fn observe_value(
++        &self,
++        key_path: Option<&NSString>,
++        object: Option<&AnyObject>,
++        change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>,
++        context: *mut c_void,
++    ) {
++        // An unrecognized context must belong to the super class.
++        if context != ObserverLayer::context() {
++            // SAFETY: The signature is correct, and it's safe to forward to the superclass' method
++            // when we're overriding the method.
++            return unsafe {
++                msg_send![
++                    super(self),
++                    observeValueForKeyPath: key_path,
++                    ofObject: object,
++                    change: change,
++                    context: context,
++                ]
++            };
++        }
++
++        let change =
++            change.expect("requested a change dictionary in `addObserver`, but none was provided");
++        // SAFETY: The static is declared with the correct type in `objc2`.
++        let key = unsafe { NSKeyValueChangeNewKey };
++        let new = change
++            .objectForKey(key)
++            .expect("requested change dictionary did not contain `NSKeyValueChangeNewKey`");
++
++        // NOTE: Setting these values usually causes a quarter second animation to occur, which is
++        // undesirable.
++        //
++        // However, since we're setting them inside an observer, there already is a transaction
++        // ongoing, and as such we don't need to wrap this in a `CATransaction` ourselves.
++
++        if key_path == Some(ns_string!("contentsScale")) {
++            // `contentsScale` is a CGFloat, and so the observed value is always a NSNumber.
++            let new = new.downcast::<NSNumber>().unwrap();
++            let scale_factor = new.as_cgfloat();
++
++            // Set the scale factor of the layer to match the root layer when it changes (e.g. if
++            // moved to a different monitor, or monitor settings changed).
++            self.setContentsScale(scale_factor);
++        } else if key_path == Some(ns_string!("bounds")) {
++            // `bounds` is a CGRect, and so the observed value is always a NSNumber.
++            let new = new.downcast::<NSValue>().unwrap();
++            let bounds = new.get_rect().expect("new bounds value was not CGRect");
++
++            // Set `bounds` and `position` so that the new layer is inside the superlayer.
++            //
++            // This differs from just setting the `bounds`, as it also takes into account any
++            // translation that the superlayer may have that we'd want to preserve.
++            self.setFrame(bounds);
++        } else {
++            panic!("unknown observed keypath {key_path:?}");
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
++
++    use super::*;
++
++    #[test]
++    fn release_order_does_not_matter() {
++        let root_layer = CALayer::new();
++        let layer = ObserverLayer::new(&root_layer);
++        drop(root_layer);
++        drop(layer);
++
++        let root_layer = CALayer::new();
++        let layer = ObserverLayer::new(&root_layer);
++        drop(layer);
++        drop(root_layer);
++    }
++
++    #[test]
++    fn scale_factor_propagates() {
++        let root_layer = CALayer::new();
++        let layer = ObserverLayer::new(&root_layer);
++
++        root_layer.setContentsScale(3.0);
++        assert_eq!(layer.contentsScale(), 3.0);
++    }
++
++    #[test]
++    fn bounds_propagates() {
++        let root_layer = CALayer::new();
++        let layer = ObserverLayer::new(&root_layer);
++
++        root_layer.setBounds(CGRect::new(
++            CGPoint::new(10.0, 20.0),
++            CGSize::new(30.0, 40.0),
++        ));
++        assert_eq!(layer.position(), CGPoint::new(25.0, 40.0));
++        assert_eq!(
++            layer.bounds(),
++            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(30.0, 40.0),)
++        );
++    }
++
++    #[test]
++    fn superlayer_can_remove_all_sublayers() {
++        let root_layer = CALayer::new();
++        let layer = ObserverLayer::new(&root_layer);
++        layer.removeFromSuperlayer();
++        drop(layer);
++        root_layer.setContentsScale(3.0);
++    }
++}
+diff --git a/port/winit/src/platform_impl/ios/app_state.rs b/port/winit/src/platform_impl/ios/app_state.rs
+index c5340b0..1849e26 100644
+--- a/port/winit/src/platform_impl/ios/app_state.rs
++++ b/port/winit/src/platform_impl/ios/app_state.rs
+@@ -98,6 +98,17 @@ impl Event<HandlePendingUserEvents> {
+ static LATE_START: AtomicBool = AtomicBool::new(false);
+ static KEY_WINDOW_ID: AtomicU64 = AtomicU64::new(0);
+ 
++// NCLR freeze diagnostics (26.4.1 welcome screen): counters land in
++// Documents/engine.log via stderr. One summary per 60 wakeups keeps the
++// Poll path from flooding the log while proving whether the timed
++// WaitUntil wakeup, AboutToWait and UIKit callbacks keep cycling.
++pub(crate) static DIAG_WAKEUPS: AtomicU64 = AtomicU64::new(0);
++pub(crate) static DIAG_EVENTS_CLEARED: AtomicU64 = AtomicU64::new(0);
++pub(crate) static DIAG_FOCUSED_TRUE: AtomicU64 = AtomicU64::new(0);
++pub(crate) static DIAG_FOCUSED_FALSE: AtomicU64 = AtomicU64::new(0);
++pub(crate) static DIAG_TOUCHES: AtomicU64 = AtomicU64::new(0);
++pub(crate) static DIAG_REDRAWS: AtomicU64 = AtomicU64::new(0);
++
+ pub(crate) fn set_late_start(value: bool) {
+     LATE_START.store(value, Ordering::SeqCst);
+ }
+@@ -280,6 +291,28 @@ impl AppState {
+         if !self.has_launched() || self.has_terminated() {
+             return None;
+         }
++        // A wakeup can arrive while events are already being processed
++        // (timer + AfterWaiting observer in the same cycle); that is not
++        // a state-machine bug, just a redundant wakeup.
++        if !matches!(
++            self.state(),
++            AppStateImpl::Waiting { .. } | AppStateImpl::PollFinished { .. }
++        ) {
++            return None;
++        }
++        let wakeups = DIAG_WAKEUPS.fetch_add(1, Ordering::Relaxed) + 1;
++        if wakeups % 60 == 0 {
++            eprintln!(
++                "winit diag: wakeups={} cleared={} focused=+{}/-{} touches={} redraws={} flow={:?}",
++                wakeups,
++                DIAG_EVENTS_CLEARED.load(Ordering::Relaxed),
++                DIAG_FOCUSED_TRUE.load(Ordering::Relaxed),
++                DIAG_FOCUSED_FALSE.load(Ordering::Relaxed),
++                DIAG_TOUCHES.load(Ordering::Relaxed),
++                DIAG_REDRAWS.load(Ordering::Relaxed),
++                self.control_flow,
++            );
++        }
+ 
+         let (handler, event) = match (self.control_flow, self.take_state()) {
+             (ControlFlow::Poll, AppStateImpl::PollFinished { waiting_handler }) => {
+@@ -396,6 +429,7 @@ impl AppState {
+             s => bug!("unexpected state {:?}", s),
+         };
+ 
++        DIAG_EVENTS_CLEARED.fetch_add(1, Ordering::Relaxed);
+         let new = self.control_flow;
+         match (old, new) {
+             (ControlFlow::Wait, ControlFlow::Wait) => {
+@@ -408,6 +442,9 @@ impl AppState {
+             {
+                 let start = Instant::now();
+                 self.set_state(AppStateImpl::Waiting { waiting_handler, start });
++                // Re-arm: the previous fire date may already have passed
++                // while events were processing, leaving no wakeup queued.
++                self.waker.start_at(new_instant)
+             },
+             (_, ControlFlow::Wait) => {
+                 let start = Instant::now();
+@@ -602,6 +639,23 @@ pub(crate) fn handle_nonuser_events<I: IntoIterator<Item = EventWrapper>>(
+     for wrapper in events {
+         match wrapper {
+             EventWrapper::StaticEvent(event) => {
++                match &event {
++                    Event::WindowEvent { event: WindowEvent::Focused(true), .. } => {
++                        DIAG_FOCUSED_TRUE.fetch_add(1, Ordering::Relaxed);
++                        eprintln!("winit diag: Focused(true)");
++                    },
++                    Event::WindowEvent { event: WindowEvent::Focused(false), .. } => {
++                        DIAG_FOCUSED_FALSE.fetch_add(1, Ordering::Relaxed);
++                        eprintln!("winit diag: Focused(false)");
++                    },
++                    Event::WindowEvent { event: WindowEvent::Touch(_), .. } => {
++                        DIAG_TOUCHES.fetch_add(1, Ordering::Relaxed);
++                    },
++                    Event::WindowEvent { event: WindowEvent::RedrawRequested, .. } => {
++                        DIAG_REDRAWS.fetch_add(1, Ordering::Relaxed);
++                    },
++                    _ => {},
++                }
+                 if !processing_redraws && event.is_redraw() {
+                     tracing::info!("processing `RedrawRequested` during the main event loop");
+                 } else if processing_redraws && !event.is_redraw() {
+diff --git a/port/winit/src/platform_impl/ios/event_loop.rs b/port/winit/src/platform_impl/ios/event_loop.rs
+index 12a04e8..4169424 100644
+--- a/port/winit/src/platform_impl/ios/event_loop.rs
++++ b/port/winit/src/platform_impl/ios/event_loop.rs
+@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
+ use core_foundation::base::{CFIndex, CFRelease};
+ use core_foundation::date::CFAbsoluteTimeGetCurrent;
+ use core_foundation::runloop::{
+-    kCFRunLoopAfterWaiting, kCFRunLoopBeforeWaiting, kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
++    kCFRunLoopAfterWaiting, kCFRunLoopBeforeWaiting, kCFRunLoopCommonModes,
+     kCFRunLoopExit, CFRunLoopActivity, CFRunLoopAddObserver, CFRunLoopAddSource, CFRunLoopGetMain,
+     CFRunLoopObserverCreate, CFRunLoopObserverInvalidate, CFRunLoopObserverRef,
+     CFRunLoopSourceContext, CFRunLoopSourceCreate, CFRunLoopSourceInvalidate, CFRunLoopSourceRef,
+@@ -552,7 +552,7 @@ fn setup_control_flow_observers() {
+             control_flow_begin_handler,
+             ptr::null_mut(),
+         );
+-        CFRunLoopAddObserver(main_loop, begin_observer, kCFRunLoopDefaultMode);
++        CFRunLoopAddObserver(main_loop, begin_observer, kCFRunLoopCommonModes);
+ 
+         let main_end_observer = CFRunLoopObserverCreate(
+             ptr::null_mut(),
+@@ -562,7 +562,7 @@ fn setup_control_flow_observers() {
+             control_flow_main_end_handler,
+             ptr::null_mut(),
+         );
+-        CFRunLoopAddObserver(main_loop, main_end_observer, kCFRunLoopDefaultMode);
++        CFRunLoopAddObserver(main_loop, main_end_observer, kCFRunLoopCommonModes);
+ 
+         let end_observer = CFRunLoopObserverCreate(
+             ptr::null_mut(),
+@@ -572,6 +572,6 @@ fn setup_control_flow_observers() {
+             control_flow_end_handler,
+             ptr::null_mut(),
+         );
+-        CFRunLoopAddObserver(main_loop, end_observer, kCFRunLoopDefaultMode);
++        CFRunLoopAddObserver(main_loop, end_observer, kCFRunLoopCommonModes);
+     }
+ }
 diff --git a/scripts/check-single-resources.py b/scripts/check-single-resources.py
 new file mode 100644
 index 0000000..3586719
@@ -21849,10 +23142,10 @@ index 8f9cea8..ace9dc1 100644
      destination="$HORIZON_DIR/crates/horizon-${module#*:}"
 diff --git a/scripts/prepare-single-264.sh b/scripts/prepare-single-264.sh
 new file mode 100755
-index 0000000..fc494d8
+index 0000000..b7634b5
 --- /dev/null
 +++ b/scripts/prepare-single-264.sh
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,54 @@
 +#!/bin/bash
 +# Prepare an independent source tree. Never patch a user's existing checkout.
 +set -euo pipefail
@@ -21877,6 +23170,17 @@ index 0000000..fc494d8
 +# port/ is the source of truth for single.rs (V2.0.5 keyboard stub lives there)
 +cp "$root/port/horizon-ios/src/single.rs" "$stage/crates/horizon-ios/src/single.rs"
 +cp -R "$root/port/winit" "$stage/third_party/winit"
++# raw-window-metal registers its CAMetalLayer subclass under a fixed ObjC
++# name; the 26.3 copy in the main binary uses the same name, so the second
++# engine to create a surface in one process would panic in define_class.
++cp -R "$root/port/raw-window-metal-264" "$stage/third_party/raw-window-metal"
++python3 - "$stage/Cargo.toml" <<'PY'
++import pathlib, sys
++p = pathlib.Path(sys.argv[1]); s = p.read_text()
++anchor = 'winit = { path = "third_party/winit" }'
++assert anchor in s and 'raw-window-metal = { path' not in s
++p.write_text(s.replace(anchor, anchor + '\nraw-window-metal = { path = "third_party/raw-window-metal" }', 1))
++PY
 +# Main binary carries its own winit (26.3); duplicate ObjC class names make
 +# the runtime keep one copy, routing 26.4.1 UIKit callbacks into the
 +# never-launched 26.3 app state. Rename this copy's classes (keep "Winit"
