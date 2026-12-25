@@ -20426,10 +20426,10 @@ index 622d51d..0c15a9a 100644
  }
 diff --git a/port/hzr-device/src/release.rs b/port/hzr-device/src/release.rs
 new file mode 100644
-index 0000000..e614dc3
+index 0000000..2202044
 --- /dev/null
 +++ b/port/hzr-device/src/release.rs
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,222 @@
 +//! Pinned official artifacts used by both the launcher and this exporter.
 +//! The embedded version document and hashes must agree before running any exporter.
 +use super::{read, Path};
@@ -20554,8 +20554,55 @@ index 0000000..e614dc3
 +                self.id
 +            ));
 +        }
++        validate_landing(&json("landing-definitions.json")?, self.blocks)?;
 +        Ok(())
 +    }
++}
++
++/// The engine's landing loader requires the per-family extras (a honey
++/// block's volume/pitch as hex float bits, farmland's base block); a table
++/// missing them loads as `missing landing float` and freezes the welcome
++/// screen. Reject such a prepared tree here so launch re-prepares it
++/// instead of reusing the bad cache (26.4.1 trees exported before the
++/// BlockSoundSet format was understood have exactly this hole).
++fn validate_landing(document: &Value, blocks: usize) -> Result<(), String> {
++    let entries = document
++        .as_object()
++        .ok_or("landing-definitions.json: not an object")?;
++    if entries.len() != blocks {
++        return Err(format!(
++            "landing-definitions.json: {} entries, expected {blocks}",
++            entries.len()
++        ));
++    }
++    for (id, entry) in entries {
++        match entry["fall"].as_str() {
++            Some("HoneyBlock") => {
++                for key in ["volume", "pitch"] {
++                    let valid = entry[key]
++                        .as_str()
++                        .is_some_and(|text| u32::from_str_radix(text, 16).is_ok());
++                    if !valid {
++                        return Err(format!(
++                            "landing-definitions.json: {id} is missing landing float {key}"
++                        ));
++                    }
++                }
++            }
++            Some("FarmlandBlock") if entry["base"].as_str().is_none() => {
++                return Err(format!(
++                    "landing-definitions.json: {id} is missing farmland base"
++                ));
++            }
++            Some(_) => {}
++            None => {
++                return Err(format!(
++                    "landing-definitions.json: {id} has no landing family"
++                ));
++            }
++        }
++    }
++    Ok(())
 +}
 +
 +#[cfg(test)]
@@ -20579,6 +20626,30 @@ index 0000000..e614dc3
 +                assert!(v.check_client(&bad).is_err());
 +            }
 +        }
++    }
++
++    #[test]
++    fn a_landing_table_without_the_honey_floats_is_rejected() {
++        // The pre-BlockSoundSet 26.4.1 export: honey block present, its
++        // volume/pitch dropped. This must fail verification so the cached
++        // tree is re-prepared instead of freezing the welcome screen.
++        let bad = json!({
++            "minecraft:stone": {"fall": "Block", "bounce": false},
++            "minecraft:honey_block": {"fall": "HoneyBlock", "bounce": false},
++        });
++        assert!(validate_landing(&bad, 2).is_err());
++        let good = json!({
++            "minecraft:stone": {"fall": "Block", "bounce": false},
++            "minecraft:honey_block": {
++                "fall": "HoneyBlock", "bounce": false,
++                "volume": "3f800000", "pitch": "3f800000",
++            },
++            "minecraft:farmland": {
++                "fall": "FarmlandBlock", "bounce": false, "base": "minecraft:dirt",
++            },
++        });
++        validate_landing(&good, 3).unwrap();
++        assert!(validate_landing(&good, 2).is_err());
 +    }
 +}
 diff --git a/port/hzr-export-behaviour/examples/behaviour_probe.rs b/port/hzr-export-behaviour/examples/behaviour_probe.rs
@@ -20909,6 +20980,114 @@ index 0bc153a..eecc877 100644
              class == "WeatheringCopperGrateBlock" || class == "WaterloggedTransparentBlock"
          });
          return (*ids.get("water").unwrap_or(&2), 8, falling);
+diff --git a/port/hzr-export/src/block.rs b/port/hzr-export/src/block.rs
+index f8058ba..3a11eb9 100644
+--- a/port/hzr-export/src/block.rs
++++ b/port/hzr-export/src/block.rs
+@@ -46,7 +46,10 @@
+ //!   mapped through that field's own registered id.
+ //! * **`volume`/`pitch`** are the first two float operands of the
+ //!   `new SoundType(...)` that initialises the sound type the honey block's
+-//!   properties name (`SoundType.HONEY_BLOCK`).
++//!   properties name (`SoundType.HONEY_BLOCK`). 26.4.1 replaced `SoundType`
++//!   with the `BlockSoundSet` registry (`BlockSoundSets.HONEY_BLOCK` is a
++//!   `ResourceKey`); there the values come from the jar's
++//!   `data/minecraft/block_sound_set/honey_block.json`, absent meaning 1.0.
+ //!
+ //! # What is not produced
+ //!
+@@ -487,10 +490,39 @@ impl Jar {
+         out
+     }
+ 
+-    /// The `SoundType` fields' `(volume, pitch)`.
++    /// The sound fields' `(volume, pitch)`, keyed by field name
++    /// (`HONEY_BLOCK`).
++    ///
++    /// 26.3 keeps them in `SoundType.<clinit>` as constructor floats. 26.4.1
++    /// replaced `SoundType` with the `BlockSoundSet` registry: the fields in
++    /// `BlockSoundSets` are `ResourceKey`s and the values live in the jar's
++    /// `data/minecraft/block_sound_set/<name>.json`, where an absent
++    /// `volume`/`pitch` means the codec default of 1.0 (the honey block's
++    /// file carries neither).
+     fn sound_volumes(&self) -> BTreeMap<String, (f32, f32)> {
+         let mut out = BTreeMap::new();
+         let Some(class) = self.class("net/minecraft/world/level/block/SoundType") else {
++            for (name, bytes) in self.files.iter() {
++                let Some(stem) = name
++                    .strip_prefix("data/minecraft/block_sound_set/")
++                    .and_then(|rest| rest.strip_suffix(".json"))
++                else {
++                    continue;
++                };
++                if stem.contains('/') {
++                    continue;
++                }
++                let Ok(document) = serde_json::from_slice::<Value>(bytes) else {
++                    continue;
++                };
++                let value = |key: &str| {
++                    document[key].as_f64().map_or(1.0, |number| number as f32)
++                };
++                out.insert(
++                    stem.to_ascii_uppercase(),
++                    (value("volume"), value("pitch")),
++                );
++            }
+             return out;
+         };
+         let Some(initialiser) = class
+@@ -842,7 +874,9 @@ impl Registry {
+                         pending_names = Some(names);
+                         pending_indys.clear();
+                         pending_sound = None;
+-                    } else if owner == "net/minecraft/world/level/block/SoundType" {
++                    } else if owner == "net/minecraft/world/level/block/SoundType"
++                        || owner == "net/minecraft/world/level/block/sounds/BlockSoundSets"
++                    {
+                         pending_sound = Some(field);
+                     }
+                 }
+@@ -1114,24 +1148,30 @@ fn entries(jar: &Jar, registry: &Registry) -> Result<Vec<Entry>, String> {
+             ("fall", Value::String(fall.clone())),
+             ("bounce", Value::Bool(bounce)),
+         ];
++        // The extras are required by the engine's loader (`missing landing
++        // float` for a honey block without volume/pitch): fail the export
++        // here instead of writing a table that only fails on the phone.
+         if fall == "FarmlandBlock" {
+-            if let Some(id) = registration
++            let id = registration
+                 .base_field
+                 .as_ref()
+                 .and_then(|field| registry.field_ids.get(field))
+-            {
+-                fields.push(("base", Value::String(id.clone())));
+-            }
++                .ok_or_else(|| format!("{}: farmland base block unresolved", block.id))?;
++            fields.push(("base", Value::String(id.clone())));
+         }
+         if fall == "HoneyBlock" {
+-            if let Some((volume, pitch)) = registration
++            let (volume, pitch) = registration
+                 .sound
+                 .as_ref()
+                 .and_then(|field| registry.sound_volumes.get(field))
+-            {
+-                fields.push(("volume", Value::String(format!("{:08x}", volume.to_bits()))));
+-                fields.push(("pitch", Value::String(format!("{:08x}", pitch.to_bits()))));
+-            }
++                .ok_or_else(|| {
++                    format!(
++                        "{}: honey block sound volume/pitch unresolved (sound field {:?})",
++                        block.id, registration.sound
++                    )
++                })?;
++            fields.push(("volume", Value::String(format!("{:08x}", volume.to_bits()))));
++            fields.push(("pitch", Value::String(format!("{:08x}", pitch.to_bits()))));
+         }
+         entries.push(Entry {
+             id: block.id.clone(),
 diff --git a/port/hzr-export/src/commands_more.rs b/port/hzr-export/src/commands_more.rs
 index fef3ec2..ab66def 100644
 --- a/port/hzr-export/src/commands_more.rs
