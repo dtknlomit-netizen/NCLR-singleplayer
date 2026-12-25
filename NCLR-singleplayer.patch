@@ -1162,10 +1162,10 @@ index 0000000..05844fe
 +         let mut p = Pointer::default();
 diff --git a/patches/single-264.patch b/patches/single-264.patch
 new file mode 100644
-index 0000000..73c3104
+index 0000000..fe2eacf
 --- /dev/null
 +++ b/patches/single-264.patch
-@@ -0,0 +1,18753 @@
+@@ -0,0 +1,18830 @@
 +diff --git a/Cargo.toml b/Cargo.toml
 +index 9493fdd..8875f8b 100644
 +--- a/Cargo.toml
@@ -19919,6 +19919,83 @@ index 0000000..73c3104
 +         let _ = timeout;
 + 
 +         #[cfg(target_os = "macos")]
++diff --git a/crates/horizon-client/src/game/interface/startup_menu.rs b/crates/horizon-client/src/game/interface/startup_menu.rs
++--- a/crates/horizon-client/src/game/interface/startup_menu.rs
+++++ b/crates/horizon-client/src/game/interface/startup_menu.rs
++@@ -490,6 +490,7 @@
++                         pack_error = Some(error.to_string());
++                         mods::content_root(&vanilla_root, &mod_sources)
++                     });
+++            let mut published_ui = false;
++             let result = root
++                 .and_then(|root| {
++                     super::resource_load::load_resources_with_source(
++@@ -503,6 +504,7 @@
++                         load_role,
++                         &progress,
++                         &mut |gui, root, source| {
+++                            published_ui = true;
++                             let _ = sender.send(LoaderMsg::Ui(
++                                 gui,
++                                 root.to_path_buf(),
++@@ -520,6 +522,22 @@
++                 "Horizon: startup: resource loader thread done (ok={})",
++                 result.is_ok()
++             );
+++            if let Err(error) = &result {
+++                log::error!("Horizon: startup resource load failed: {error}");
+++                // A failed content root can precede the first UI message.
+++                // Load only the vanilla error UI, never a world without its mods.
+++                if cfg!(target_os = "ios") && !published_ui && load_role.execution.is_client() {
+++                    let base = horizon_assets::resource_source::ResourceRoot::directory(vanilla_root.clone());
+++                    match UiResources::load(base.source()) {
+++                        Ok(gui) => {
+++                            let _ = sender.send(LoaderMsg::Ui(
+++                                gui, vanilla_root.clone(), base.source().clone(),
+++                            ));
+++                        }
+++                        Err(e) => log::error!("Horizon: error UI unavailable: {e}"),
+++                    }
+++                }
+++            }
++             let _ = sender.send(LoaderMsg::Done(result));
++         })?;
++     Ok((receiver, handle))
++@@ -534,6 +552,18 @@
++                 match self.receiver.try_recv() {
++                     Ok(LoaderMsg::Ui(gui, root, source)) => self.set_ui(gui, root, source),
++                     Ok(LoaderMsg::Done(result)) => {
+++                        // iOS ignores event_loop.exit(). Keep the failed generation
+++                        // available to restart_menu_resources when packs change.
+++                        if cfg!(target_os = "ios")
+++                            && self.ui_at.is_some()
+++                            && let Err(error) = &result
+++                        {
+++                            self.menu.pending = None;
+++                            self.menu.win = None;
+++                            self.menu.options.open_at(false, Page::Packs);
+++                            self.menu.options.resource_error = Some(error.clone());
+++                            self.menu.options_open = true;
+++                        }
++                         self.loaded = Some(result);
++                         self.delivered = true;
++                         break;
++diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
++--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
+++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
++@@ -991,6 +991,12 @@
++                     event_loop.exit();
++                     return;
++                 }
+++                if cfg!(target_os = "ios")
+++                    && loading.ui_at.is_some()
+++                    && matches!(loading.loaded, Some(Err(_)))
+++                {
+++                    return;
+++                }
++                 match if loading.menu.reload_packs
++                     || !loading.ready_for_handoff()
++                     || !loading.world_resources_done()
 diff --git a/port/horizon-ios/src/lib.rs b/port/horizon-ios/src/lib.rs
 index 4f49c85..c43ba88 100644
 --- a/port/horizon-ios/src/lib.rs
