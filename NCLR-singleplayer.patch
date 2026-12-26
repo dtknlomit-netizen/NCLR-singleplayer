@@ -20120,6 +20120,20 @@ index 0000000..2b08590
 +pub extern "C" fn nclr264_set_keyboard_overlap(fraction: f32) {
 +    let _ = fraction;
 +}
+diff --git a/port/hzr-bytecode/src/interp.rs b/port/hzr-bytecode/src/interp.rs
+index ac7f7a6..54704eb 100644
+--- a/port/hzr-bytecode/src/interp.rs
++++ b/port/hzr-bytecode/src/interp.rs
+@@ -783,6 +783,9 @@ fn mutate(properties: &Properties, name: &str, arguments: &[Value]) -> Propertie
+         },
+         "instrument" => out.instrument = enum_at(0),
+         "sound" => out.sound = enum_at(0),
++        // 26.4.1's explicit "no block sound" (the liquids): the old
++        // `SoundType.EMPTY`.
++        "noSound" => out.sound = Some("EMPTY".to_string()),
+         "requiresCorrectToolForDrops" => out.requires_correct_tool = true,
+         "randomTicks" => out.random_ticks = true,
+         "friction" => out.friction = float_at(0),
 diff --git a/port/hzr-device/examples/real_jar.rs b/port/hzr-device/examples/real_jar.rs
 new file mode 100644
 index 0000000..99febe5
@@ -20155,7 +20169,7 @@ index 0000000..99febe5
 +    Ok(())
 +}
 diff --git a/port/hzr-device/src/lib.rs b/port/hzr-device/src/lib.rs
-index 622d51d..0c15a9a 100644
+index 622d51d..097bf9b 100644
 --- a/port/hzr-device/src/lib.rs
 +++ b/port/hzr-device/src/lib.rs
 @@ -25,6 +25,7 @@
@@ -20166,7 +20180,24 @@ index 622d51d..0c15a9a 100644
  pub mod tables;
  
  use hzr_fetch::{bundle as staging, facts, gameplay, jar, model_states, nbt, worldgen};
-@@ -134,6 +135,63 @@ fn ends(path: &Path) -> Result<(u8, u8), String> {
+@@ -128,12 +129,80 @@ fn ends(path: &Path) -> Result<(u8, u8), String> {
+     Ok((first[0], last[0]))
+ }
+ 
++/// Does the gameplay table contain a null block sound? Trees prepared
++/// before the exporter understood 26.4.1's BlockSoundSet registry have
++/// `"sound":null` for every state; the engine loads that as silent blocks
++/// instead of failing, so verification must reject the cache to force
++/// re-preparation. Byte scan only: no parse of the tens-of-megabytes table.
++fn contains_null_sound(path: &Path) -> Result<bool, String> {
++    let bytes = read(path)?;
++    let needle: &[u8] = br#""sound":null"#;
++    Ok(bytes.windows(needle.len()).any(|w| w == needle))
++}
++
+ /// Is the assembled tree actually usable?
+ ///
+ /// Presence is not enough: a table can exist and be truncated, or parse and be
  /// empty. This reads what the engine reads, so a broken assembly fails here
  /// rather than inside the loader with no explanation.
  pub fn verify(out: &Path) -> Result<Verified, String> {
@@ -20230,7 +20261,7 @@ index 622d51d..0c15a9a 100644
      let mut counts = Verified::default();
  
      let facts_bytes = read(&out.join("facts.json"))?;
-@@ -142,6 +200,12 @@ pub fn verify(out: &Path) -> Result<Verified, String> {
+@@ -142,6 +211,12 @@ pub fn verify(out: &Path) -> Result<Verified, String> {
          return Err("facts.json lists no blocks".into());
      }
      counts.blocks = blocks.len();
@@ -20243,15 +20274,22 @@ index 622d51d..0c15a9a 100644
  
      // Shape: one entry per block, each with a `schema` and its `states`.
      let states_bytes = read(&out.join("model-states.json"))?;
-@@ -192,6 +256,7 @@ pub fn verify(out: &Path) -> Result<Verified, String> {
+@@ -191,7 +266,14 @@ pub fn verify(out: &Path) -> Result<Verified, String> {
+     if !head_bytes(&gameplay, 12)?.starts_with(br#"{"states":["#) {
          return Err(format!("{}: does not open with states", gameplay.display()));
      }
++    if contains_null_sound(&gameplay)? {
++        return Err(format!(
++            "{}: contains null block sounds (stale pre-BlockSoundSet export)",
++            gameplay.display()
++        ));
++    }
  
 +    let mut occlusion = None;
      for table in [
          "occlusion.nbt",
          "cached-collision.nbt",
-@@ -205,6 +270,23 @@ pub fn verify(out: &Path) -> Result<Verified, String> {
+@@ -205,6 +287,23 @@ pub fn verify(out: &Path) -> Result<Verified, String> {
          if !entries.iter().any(|entry| entry.name == "states") {
              return Err(format!("{table}: no states list"));
          }
@@ -20275,7 +20313,7 @@ index 622d51d..0c15a9a 100644
          counts.tables += 1;
      }
  
-@@ -247,6 +329,10 @@ pub fn assemble(
+@@ -247,6 +346,10 @@ pub fn assemble(
      fs::create_dir_all(out).map_err(|e| format!("{}: {}", out.display(), explain(&e)))?;
  
      // 1) Unpack, then put the split tables back together.
@@ -20286,7 +20324,7 @@ index 622d51d..0c15a9a 100644
      done.unpacked = hzr_pack::extract(bundle, out)?;
      let shared = out.join("_shared");
      let states = read(&shared.join("states.bin"))?;
-@@ -280,7 +366,7 @@ pub fn assemble(
+@@ -280,7 +383,7 @@ pub fn assemble(
      done.bytes += write(&bp, &rebuilt)?;
      done.restored_tables += 1;
  
@@ -20295,7 +20333,7 @@ index 622d51d..0c15a9a 100644
      Ok(done)
  }
  
-@@ -288,6 +374,7 @@ pub fn assemble(
+@@ -288,6 +391,7 @@ pub fn assemble(
  /// data trees, the derived tables and the manifests. The bundle path and the
  /// jar-only path share this half.
  fn finish(
@@ -20303,7 +20341,7 @@ index 622d51d..0c15a9a 100644
      out: &Path,
      client_jar: &Path,
      index: &Path,
-@@ -321,6 +408,9 @@ fn finish(
+@@ -321,6 +425,9 @@ fn finish(
              jar::Import::Packs,
          ],
      )?;
@@ -20313,7 +20351,7 @@ index 622d51d..0c15a9a 100644
      done.imported_files = imported.files;
  
      // 3) Rebuild the tables the bundle left out.
-@@ -393,19 +483,12 @@ fn finish(
+@@ -393,19 +500,12 @@ fn finish(
      let flags_bytes = serde_json::to_vec(&flags).map_err(|e| e.to_string())?;
      done.bytes += write(&out.join("worldgen/block_flags.json"), &flags_bytes)?;
  
@@ -20335,7 +20373,7 @@ index 622d51d..0c15a9a 100644
      done.bytes += write(
          &out.join("horizon-prepare.json"),
          &serde_json::to_vec(&prepare).map_err(|e| e.to_string())?,
-@@ -437,6 +520,17 @@ pub fn assemble_from_jar(
+@@ -437,6 +537,17 @@ pub fn assemble_from_jar(
      index: &Path,
      store: &Path,
      out: &Path,
@@ -20353,7 +20391,7 @@ index 622d51d..0c15a9a 100644
  ) -> Result<Assembled, String> {
      let mut done = Assembled::default();
      if out.is_dir() && fs::read_dir(out).map_err(|e| e.to_string())?.next().is_some() {
-@@ -447,7 +541,7 @@ pub fn assemble_from_jar(
+@@ -447,7 +558,7 @@ pub fn assemble_from_jar(
          assembly_progress(done, total)
      })?;
      restore_generated_tables(out)?;
@@ -20362,7 +20400,7 @@ index 622d51d..0c15a9a 100644
      Ok(done)
  }
  
-@@ -494,25 +588,45 @@ pub fn assemble_from_jar_clean(
+@@ -494,25 +605,45 @@ pub fn assemble_from_jar_clean(
      store: &Path,
      out: &Path,
  ) -> Result<Assembled, String> {
@@ -20412,11 +20450,11 @@ index 622d51d..0c15a9a 100644
 +    // A process kill can fall between the two directory renames.
 +    if backup.is_dir() && !out.exists() {
 +        fs::rename(&backup, out).map_err(|e| explain(&e))?;
-+    }
-+    if staging.exists() {
-+        fs::remove_dir_all(&staging).map_err(|e| explain(&e))?;
      }
 -    let done = assemble_from_jar(client_jar, index, store, &staging)?;
++    if staging.exists() {
++        fs::remove_dir_all(&staging).map_err(|e| explain(&e))?;
++    }
 +    let done = generate(release, client_jar, index, store, &staging)?;
      forget_shared(&staging)?;
 -    verify(&staging)?;
@@ -20426,10 +20464,10 @@ index 622d51d..0c15a9a 100644
  }
 diff --git a/port/hzr-device/src/release.rs b/port/hzr-device/src/release.rs
 new file mode 100644
-index 0000000..2202044
+index 0000000..3a14872
 --- /dev/null
 +++ b/port/hzr-device/src/release.rs
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,248 @@
 +//! Pinned official artifacts used by both the launcher and this exporter.
 +//! The embedded version document and hashes must agree before running any exporter.
 +use super::{read, Path};
@@ -20554,7 +20592,18 @@ index 0000000..2202044
 +                self.id
 +            ));
 +        }
-+        validate_landing(&json("landing-definitions.json")?, self.blocks)?;
++        let landing = json("landing-definitions.json")?;
++        validate_landing(&landing, self.blocks)?;
++        let block_ids = hzr_fetch::facts::block_order(&read(&out.join("facts.json"))?)?;
++        let mut unique = std::collections::BTreeSet::new();
++        for id in &block_ids {
++            if !unique.insert(id) || landing.get(id.as_str()).is_none() {
++                return Err(format!("landing-definitions.json: registry mismatch at {id}"));
++            }
++        }
++        if unique.len() != self.blocks {
++            return Err("landing-definitions.json: registry count mismatch".into());
++        }
 +        Ok(())
 +    }
 +}
@@ -20576,12 +20625,16 @@ index 0000000..2202044
 +        ));
 +    }
 +    for (id, entry) in entries {
++        if entry["bounce"].as_bool().is_none() {
++            return Err(format!("landing-definitions.json: {id} has invalid bounce"));
++        }
 +        match entry["fall"].as_str() {
 +            Some("HoneyBlock") => {
 +                for key in ["volume", "pitch"] {
 +                    let valid = entry[key]
 +                        .as_str()
-+                        .is_some_and(|text| u32::from_str_radix(text, 16).is_ok());
++                        .is_some_and(|text| text.len() == 8
++                            && u32::from_str_radix(text, 16).is_ok_and(|bits| f32::from_bits(bits).is_finite()));
 +                    if !valid {
 +                        return Err(format!(
 +                            "landing-definitions.json: {id} is missing landing float {key}"
@@ -20589,7 +20642,7 @@ index 0000000..2202044
 +                    }
 +                }
 +            }
-+            Some("FarmlandBlock") if entry["base"].as_str().is_none() => {
++            Some("FarmlandBlock") if !entry["base"].as_str().is_some_and(|base| entries.contains_key(base)) => {
 +                return Err(format!(
 +                    "landing-definitions.json: {id} is missing farmland base"
 +                ));
@@ -20645,11 +20698,22 @@ index 0000000..2202044
 +                "volume": "3f800000", "pitch": "3f800000",
 +            },
 +            "minecraft:farmland": {
-+                "fall": "FarmlandBlock", "bounce": false, "base": "minecraft:dirt",
++                "fall": "FarmlandBlock", "bounce": false, "base": "minecraft:stone",
 +            },
 +        });
 +        validate_landing(&good, 3).unwrap();
 +        assert!(validate_landing(&good, 2).is_err());
++        for bad in [json!("7fc00000"), json!("7f800000"), json!("1"), json!(null)] {
++            let mut corrupt = good.clone();
++            corrupt["minecraft:honey_block"]["pitch"] = bad;
++            assert!(validate_landing(&corrupt, 3).is_err());
++        }
++        let mut corrupt = good.clone();
++        corrupt["minecraft:farmland"]["base"] = json!("minecraft:not_registered");
++        assert!(validate_landing(&corrupt, 3).is_err());
++        let mut corrupt = good;
++        corrupt["minecraft:honey_block"]["bounce"] = json!(null);
++        assert!(validate_landing(&corrupt, 3).is_err());
 +    }
 +}
 diff --git a/port/hzr-export-behaviour/examples/behaviour_probe.rs b/port/hzr-export-behaviour/examples/behaviour_probe.rs
@@ -20738,10 +20802,23 @@ index 0000000..5035d6c
 +    Ok(())
 +}
 diff --git a/port/hzr-export-shapes/src/archive.rs b/port/hzr-export-shapes/src/archive.rs
-index 3ce5650..06be322 100644
+index 3ce5650..5c10db7 100644
 --- a/port/hzr-export-shapes/src/archive.rs
 +++ b/port/hzr-export-shapes/src/archive.rs
-@@ -76,3 +76,17 @@ impl ClassFiles {
+@@ -68,6 +68,12 @@ impl ClassFiles {
+     pub fn keys(&self) -> impl Iterator<Item = &String> {
+         self.0.names.iter()
+     }
++    /// Every file in the jar by archive name, data JSON included: some
++    /// tables (26.4.1's `data/minecraft/block_sound_set/*.json`) live
++    /// outside class files, where `get`/`keys` cannot see them.
++    pub fn iter_files(&self) -> impl Iterator<Item = (&String, &Vec<u8>)> {
++        self.0.iter()
++    }
+     pub fn by_short(&self, short: fn(&str) -> &str) -> BTreeMap<String, String> {
+         self.0
+             .class_names
+@@ -76,3 +82,17 @@ impl ClassFiles {
              .collect()
      }
  }
@@ -20981,7 +21058,7 @@ index 0bc153a..eecc877 100644
          });
          return (*ids.get("water").unwrap_or(&2), 8, falling);
 diff --git a/port/hzr-export/src/block.rs b/port/hzr-export/src/block.rs
-index f8058ba..3a11eb9 100644
+index f8058ba..8e29559 100644
 --- a/port/hzr-export/src/block.rs
 +++ b/port/hzr-export/src/block.rs
 @@ -46,7 +46,10 @@
@@ -20996,11 +21073,12 @@ index f8058ba..3a11eb9 100644
  //!
  //! # What is not produced
  //!
-@@ -487,10 +490,39 @@ impl Jar {
+@@ -487,17 +490,42 @@ impl Jar {
          out
      }
  
 -    /// The `SoundType` fields' `(volume, pitch)`.
+-    fn sound_volumes(&self) -> BTreeMap<String, (f32, f32)> {
 +    /// The sound fields' `(volume, pitch)`, keyed by field name
 +    /// (`HONEY_BLOCK`).
 +    ///
@@ -21010,9 +21088,10 @@ index f8058ba..3a11eb9 100644
 +    /// `data/minecraft/block_sound_set/<name>.json`, where an absent
 +    /// `volume`/`pitch` means the codec default of 1.0 (the honey block's
 +    /// file carries neither).
-     fn sound_volumes(&self) -> BTreeMap<String, (f32, f32)> {
++    fn sound_volumes(&self) -> Result<BTreeMap<String, (f32, f32)>, String> {
          let mut out = BTreeMap::new();
          let Some(class) = self.class("net/minecraft/world/level/block/SoundType") else {
+-            return out;
 +            for (name, bytes) in self.files.iter() {
 +                let Some(stem) = name
 +                    .strip_prefix("data/minecraft/block_sound_set/")
@@ -21023,21 +21102,53 @@ index f8058ba..3a11eb9 100644
 +                if stem.contains('/') {
 +                    continue;
 +                }
-+                let Ok(document) = serde_json::from_slice::<Value>(bytes) else {
-+                    continue;
-+                };
-+                let value = |key: &str| {
-+                    document[key].as_f64().map_or(1.0, |number| number as f32)
-+                };
-+                out.insert(
-+                    stem.to_ascii_uppercase(),
-+                    (value("volume"), value("pitch")),
-+                );
++                let document: Value = serde_json::from_slice(bytes)
++                    .map_err(|error| format!("{name}: {error}"))?;
++                let pair = block_sound_pair(name, &document)?;
++                if out.insert(stem.to_ascii_uppercase(), pair).is_some() {
++                    return Err(format!("{name}: duplicate sound key"));
++                }
 +            }
-             return out;
++            return Ok(out);
          };
          let Some(initialiser) = class
-@@ -842,7 +874,9 @@ impl Registry {
+             .method("<clinit>")
+             .and_then(|method| method.code.as_ref())
+         else {
+-            return out;
++            return Ok(out);
+         };
+         let mut pushing = false;
+         let mut floats: Vec<f32> = Vec::new();
+@@ -525,10 +553,26 @@ impl Jar {
+                 pushing = false;
+             }
+         }
+-        out
++        Ok(out)
+     }
+ }
+ 
++/// Missing numeric fields use the vanilla codec default; invalid explicit
++/// values are not equivalent to missing fields.
++fn block_sound_pair(name: &str, document: &Value) -> Result<(f32, f32), String> {
++    let object = document.as_object().ok_or_else(|| format!("{name}: not an object"))?;
++    let value = |key: &str| -> Result<f32, String> {
++        match object.get(key) {
++            None => Ok(1.0),
++            Some(raw) => raw.as_f64()
++                .map(|number| number as f32)
++                .filter(|number| number.is_finite())
++                .ok_or_else(|| format!("{name}: invalid {key}")),
++        }
++    };
++    Ok((value("volume")?, value("pitch")?))
++}
++
+ /// One block of the registry: its id and its class.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Block {
+@@ -842,7 +886,9 @@ impl Registry {
                          pending_names = Some(names);
                          pending_indys.clear();
                          pending_sound = None;
@@ -21048,7 +21159,16 @@ index f8058ba..3a11eb9 100644
                          pending_sound = Some(field);
                      }
                  }
-@@ -1114,24 +1148,30 @@ fn entries(jar: &Jar, registry: &Registry) -> Result<Vec<Entry>, String> {
+@@ -969,7 +1015,7 @@ impl Registry {
+             }
+         }
+ 
+-        let sound_volumes = jar.sound_volumes();
++        let sound_volumes = jar.sound_volumes()?;
+         Ok(Registry {
+             registrations,
+             field_ids,
+@@ -1114,24 +1160,30 @@ fn entries(jar: &Jar, registry: &Registry) -> Result<Vec<Entry>, String> {
              ("fall", Value::String(fall.clone())),
              ("bounce", Value::Bool(bounce)),
          ];
@@ -21088,6 +21208,23 @@ index f8058ba..3a11eb9 100644
          }
          entries.push(Entry {
              id: block.id.clone(),
+@@ -1228,6 +1280,16 @@ pub fn write(jar_path: &Path, out: &Path) -> Result<Coverage, String> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn block_sound_defaults_and_explicit_values_are_distinct() {
++        assert_eq!(block_sound_pair("honey", &serde_json::json!({})).unwrap(), (1.0, 1.0));
++        assert_eq!(block_sound_pair("other", &serde_json::json!({"volume": 0.5, "pitch": 1.25, "extra": true})).unwrap(), (0.5, 1.25));
++        for bad in [serde_json::json!([]), serde_json::json!({"volume": null}),
++                    serde_json::json!({"pitch": "1"}), serde_json::json!({"volume": 1e100})] {
++            assert!(block_sound_pair("bad", &bad).is_err());
++        }
++    }
++
+     #[test]
+     fn a_method_body_decodes_by_its_own_lengths() {
+         // `iconst_1; istore 1; iload 1; ireturn`
 diff --git a/port/hzr-export/src/commands_more.rs b/port/hzr-export/src/commands_more.rs
 index fef3ec2..ab66def 100644
 --- a/port/hzr-export/src/commands_more.rs
@@ -21256,6 +21393,769 @@ index fef3ec2..ab66def 100644
      let root = match &dispatcher {
          Value::Object(_) => match machine.heap.get(&dispatcher, "root") {
              Value::Node(root) => root,
+diff --git a/port/hzr-export/src/gameplay_base.rs b/port/hzr-export/src/gameplay_base.rs
+index 76c0c11..5e1fb32 100644
+--- a/port/hzr-export/src/gameplay_base.rs
++++ b/port/hzr-export/src/gameplay_base.rs
+@@ -304,14 +304,127 @@ fn sound_events(jar: &Jar) -> BTreeMap<String, String> {
+     out
+ }
+ 
+-/// `SoundType.<FIELD>` -> the JSON sound object.
+-fn sound_types(jar: &Jar, events: &BTreeMap<String, String>) -> BTreeMap<String, Value> {
++/// The empty sound (`SoundType.EMPTY` / 26.4.1's `noSound()`): every event
++/// is the intentionally-empty event, as 26.3's table already spells it.
++fn empty_sound() -> Value {
++    let mut sound = serde_json::Map::new();
++    sound.insert("volume".to_string(), float_value(1.0));
++    sound.insert("pitch".to_string(), float_value(1.0));
++    for name in ["break", "step", "place", "hit", "fall"] {
++        let mut event = serde_json::Map::new();
++        event.insert(
++            "id".to_string(),
++            Value::String("minecraft:intentionally_empty".to_string()),
++        );
++        sound.insert(name.to_string(), Value::Object(event));
++    }
++    Value::Object(sound)
++}
++
++/// One `data/minecraft/block_sound_set/<name>.json` document -> the compact
++/// sound object. Absent `volume`/`pitch` are the codec default 1.0; an
++/// absent `<event>_sound` is an empty `Optional`, i.e. the
++/// intentionally-empty event (26.3 spelled the same sets that way).
++/// Anything present but malformed is an error, never a silent default.
++fn block_sound_value(name: &str, document: &Value) -> Result<Value, String> {
++    let object = document
++        .as_object()
++        .ok_or_else(|| format!("{name}: not an object"))?;
++    let number = |key: &str| -> Result<f32, String> {
++        match object.get(key) {
++            None => Ok(1.0),
++            Some(raw) => raw
++                .as_f64()
++                .map(|value| value as f32)
++                .filter(|value| value.is_finite())
++                .ok_or_else(|| format!("{name}: invalid {key}")),
++        }
++    };
++    let mut sound = serde_json::Map::new();
++    sound.insert("volume".to_string(), float_value(number("volume")?));
++    sound.insert("pitch".to_string(), float_value(number("pitch")?));
++    for event_name in ["break", "step", "place", "hit", "fall"] {
++        let key = format!("{event_name}_sound");
++        let id = match object.get(&key) {
++            None => "minecraft:intentionally_empty".to_string(),
++            // A holder is spelled either as its id string or, when it
++            // carries extra data, as `{"sound_id": ...}` (fire's break).
++            Some(raw) => raw
++                .as_str()
++                .or_else(|| raw.get("sound_id").and_then(Value::as_str))
++                .filter(|text| !text.is_empty())
++                .map(str::to_string)
++                .ok_or_else(|| format!("{name}: invalid {key}"))?,
++        };
++        let mut event = serde_json::Map::new();
++        event.insert("id".to_string(), Value::String(id));
++        sound.insert(event_name.to_string(), Value::Object(event));
++    }
++    Ok(Value::Object(sound))
++}
++
++/// 26.4.1's `BlockSoundSets.<FIELD>` -> the compact sound object. The
++/// fields are `ResourceKey`s; the values are the jar's
++/// `data/minecraft/block_sound_set/<field-lowercase>.json` documents.
++/// The field/file correspondence is checked both ways so a renamed set
++/// fails loudly instead of exporting a null sound column.
++fn block_sound_sets(jar: &Jar) -> Result<BTreeMap<String, Value>, String> {
++    let mut out = BTreeMap::new();
++    for (name, bytes) in jar.files.iter_files() {
++        let Some(stem) = name
++            .strip_prefix("data/minecraft/block_sound_set/")
++            .and_then(|rest| rest.strip_suffix(".json"))
++        else {
++            continue;
++        };
++        if stem.contains('/') {
++            continue;
++        }
++        let document: Value =
++            serde_json::from_slice(bytes).map_err(|error| format!("{name}: {error}"))?;
++        let value = block_sound_value(name, &document)?;
++        if out.insert(stem.to_ascii_uppercase(), value).is_some() {
++            return Err(format!("{name}: duplicate block sound set"));
++        }
++    }
++    if out.is_empty() {
++        return Err(
++            "jar has neither SoundType nor data/minecraft/block_sound_set/*.json".to_string(),
++        );
++    }
++    if let Some(class) = jar.class("net/minecraft/world/level/block/sounds/BlockSoundSets") {
++        for field in &class.fields {
++            if field.descriptor.contains("ResourceKey") && !out.contains_key(&field.name) {
++                return Err(format!(
++                    "BlockSoundSets.{} has no block_sound_set JSON",
++                    field.name
++                ));
++            }
++        }
++        for key in out.keys() {
++            if !class.fields.iter().any(|field| &field.name == key) {
++                return Err(format!("block_sound_set {key} has no BlockSoundSets field"));
++            }
++        }
++    }
++    Ok(out)
++}
++
++/// The sound field -> the JSON sound object, under either registry:
++/// 26.3's `SoundType.<FIELD>` constructor table, or 26.4.1's
++/// `BlockSoundSets` JSON documents.
++fn sound_types(
++    jar: &Jar,
++    events: &BTreeMap<String, String>,
++) -> Result<BTreeMap<String, Value>, String> {
+     let mut out = BTreeMap::new();
+     let Some(class) = jar.class("net/minecraft/world/level/block/SoundType") else {
+-        return out;
++        let mut sets = block_sound_sets(jar)?;
++        sets.entry("EMPTY".to_string()).or_insert_with(empty_sound);
++        return Ok(sets);
+     };
+     let Some(code) = class.method("<clinit>").and_then(|method| method.code.as_ref()) else {
+-        return out;
++        return Err("SoundType has no initialiser".to_string());
+     };
+     let mut numbers: Vec<f32> = Vec::new();
+     let mut used: Vec<String> = Vec::new();
+@@ -369,23 +482,8 @@ fn sound_types(jar: &Jar, events: &BTreeMap<String, String>) -> BTreeMap<String,
+             _ => {}
+         }
+     }
+-    // `EMPTY` is built by a factory, not `register`.
+-    out.entry("EMPTY".to_string())
+-        .or_insert_with(|| {
+-            let mut sound = serde_json::Map::new();
+-            sound.insert("volume".to_string(), float_value(1.0));
+-            sound.insert("pitch".to_string(), float_value(1.0));
+-            for name in ["break", "step", "place", "hit", "fall"] {
+-                let mut event = serde_json::Map::new();
+-                event.insert(
+-                    "id".to_string(),
+-                    Value::String("minecraft:empty".to_string()),
+-                );
+-                sound.insert(name.to_string(), Value::Object(event));
+-            }
+-            Value::Object(sound)
+-        });
+-    out
++    out.entry("EMPTY".to_string()).or_insert_with(empty_sound);
++    Ok(out)
+ }
+ 
+ /// `DyeColor.<FIELD>` -> the first `MapColor` argument of its constructor.
+@@ -680,6 +778,9 @@ fn window_chain(
+                     "sound" => {
+                         chain.sound = previous_field(class, instructions, window, slot, "SoundType");
+                     }
++                    "noSound" => {
++                        chain.sound = Some("EMPTY".to_string());
++                    }
+                     "mapColor" => {
+                         chain.map_color = previous_field(class, instructions, window, slot, "MapColor");
+                         if chain.map_color.is_none() {
+@@ -730,7 +831,11 @@ fn previous_field(
+             continue;
+         }
+         let (owner_name, field, _) = member(class, instruction.index?)?;
+-        if short(&owner_name) == owner {
++        // The sound registry was renamed in 26.4.1: a `SoundType` lookup
++        // also accepts `BlockSoundSets`.
++        if short(&owner_name) == owner
++            || (owner == "SoundType" && short(&owner_name) == "BlockSoundSets")
++        {
+             return Some(field);
+         }
+     }
+@@ -805,7 +910,7 @@ pub fn rows(jar_path: &Path) -> Result<Rows, String> {
+     let resource_scanned = scan(&blocks_class, &resource_ids);
+     let colours = map_colours(&jar);
+     let events = sound_events(&jar);
+-    let sounds = sound_types(&jar, &events);
++    let sounds = sound_types(&jar, &events)?;
+     let dye_colours = dye_map_colours(&jar);
+     let mut base_rows = base::rows(jar_path)?;
+     // Per block: the chain (plain registration, colour family, or resource family).
+diff --git a/port/hzr-export/src/gameplay_exact.rs b/port/hzr-export/src/gameplay_exact.rs
+index b8f695a..ec15b1b 100644
+--- a/port/hzr-export/src/gameplay_exact.rs
++++ b/port/hzr-export/src/gameplay_exact.rs
+@@ -527,11 +527,17 @@ impl Props {
+             },
+             "sound" => {
+                 if let Some(Val::Ref(owner, field)) = arguments.first() {
+-                    if short(owner) == "SoundType" {
++                    // 26.3 names a `SoundType` field; 26.4.1 replaced it
++                    // with the `BlockSoundSet` registry, so the argument
++                    // is a `BlockSoundSets` ResourceKey field instead.
++                    if short(owner) == "SoundType" || short(owner) == "BlockSoundSets" {
+                         self.sound = Some(field.clone());
+                     }
+                 }
+             }
++            // 26.4.1's explicit "no block sound" (the liquids): the old
++            // `SoundType.EMPTY`.
++            "noSound" => self.sound = Some("EMPTY".to_string()),
+             "requiresCorrectToolForDrops" => self.requires_tool = Some(true),
+             "randomTicks" => self.random_ticks = Some(true),
+             "friction" => self.friction = arguments.first().and_then(as_float),
+@@ -1140,7 +1146,7 @@ impl<'a> Vm<'a> {
+         }
+         if simple == "WoodType" {
+             if let Some(Val::Ref(_, field)) = receiver {
+-                let table = if name == "hangingSignSoundType" {
++                let table = if name == "hangingSignSoundType" || name == "hangingSignSoundSet" {
+                     &self.tables.wood_hanging_sound
+                 } else {
+                     &self.tables.wood_sound
+@@ -1374,6 +1380,14 @@ fn statement_refs(
+     out
+ }
+ 
++/// The sound fields one statement reads, under either registry: 26.3's
++/// `SoundType.<FIELD>` or 26.4.1's `BlockSoundSets.<FIELD>`.
++fn sound_refs(class: &classfile::ClassFile, instructions: &[Instruction]) -> Vec<String> {
++    let mut out = statement_refs(class, instructions, "SoundType");
++    out.extend(statement_refs(class, instructions, "BlockSoundSets"));
++    out
++}
++
+ /// Splits a `<clinit>` into statements and returns `(field, body)` for each `putstatic`.
+ fn define_statements(
+     class: &classfile::ClassFile,
+@@ -1451,11 +1465,11 @@ fn wood_sounds(
+         .and_then(|method| method.code.as_ref())
+         .map(|code| {
+             let body = decode(&code.bytes);
+-            statement_refs(&class, &body, "SoundType")
++            sound_refs(&class, &body)
+         })
+         .unwrap_or_default();
+     for (field, body, _) in define_statements(&class) {
+-        let sounds = statement_refs(&class, &body, "SoundType");
++        let sounds = sound_refs(&class, &body);
+         let plain = sounds
+             .first()
+             .cloned()
+@@ -1492,7 +1506,7 @@ fn constructor_sound(class: &classfile::ClassFile, descriptor: &str) -> Option<S
+         else {
+             continue;
+         };
+-        if short(&owner) == "SoundType" {
++        if short(&owner) == "SoundType" || short(&owner) == "BlockSoundSets" {
+             return Some(field);
+         }
+     }
+@@ -1509,7 +1523,7 @@ fn block_set_sounds(jar: &Jar) -> BTreeMap<String, String> {
+     };
+     let short_ctor = constructor_sound(&class, "(Ljava/lang/String;)V");
+     for (field, body, _) in define_statements(&class) {
+-        let sound = statement_refs(&class, &body, "SoundType")
++        let sound = sound_refs(&class, &body)
+             .first()
+             .cloned()
+             .or_else(|| short_ctor.clone());
+@@ -1580,11 +1594,124 @@ fn sound_events(jar: &Jar) -> BTreeMap<String, String> {
+     out
+ }
+ 
+-/// `SoundType.<FIELD>` -> the compact sound object.
+-fn sound_types(jar: &Jar, events: &BTreeMap<String, String>) -> BTreeMap<String, Value> {
++/// The empty sound (`SoundType.EMPTY` / 26.4.1's `noSound()`): every event
++/// is the intentionally-empty event, as 26.3's table already spells it.
++fn empty_sound() -> Value {
++    let mut sound = serde_json::Map::new();
++    sound.insert("volume".to_string(), float_value(1.0));
++    sound.insert("pitch".to_string(), float_value(1.0));
++    for name in ["break", "step", "place", "hit", "fall"] {
++        let mut event = serde_json::Map::new();
++        event.insert(
++            "id".to_string(),
++            Value::String("minecraft:intentionally_empty".to_string()),
++        );
++        sound.insert(name.to_string(), Value::Object(event));
++    }
++    Value::Object(sound)
++}
++
++/// One `data/minecraft/block_sound_set/<name>.json` document -> the compact
++/// sound object. Absent `volume`/`pitch` are the codec default 1.0; an
++/// absent `<event>_sound` is an empty `Optional`, i.e. the
++/// intentionally-empty event (26.3 spelled the same sets that way).
++/// Anything present but malformed is an error, never a silent default.
++fn block_sound_value(name: &str, document: &Value) -> Result<Value, String> {
++    let object = document
++        .as_object()
++        .ok_or_else(|| format!("{name}: not an object"))?;
++    let number = |key: &str| -> Result<f32, String> {
++        match object.get(key) {
++            None => Ok(1.0),
++            Some(raw) => raw
++                .as_f64()
++                .map(|value| value as f32)
++                .filter(|value| value.is_finite())
++                .ok_or_else(|| format!("{name}: invalid {key}")),
++        }
++    };
++    let mut sound = serde_json::Map::new();
++    sound.insert("volume".to_string(), float_value(number("volume")?));
++    sound.insert("pitch".to_string(), float_value(number("pitch")?));
++    for event_name in ["break", "step", "place", "hit", "fall"] {
++        let key = format!("{event_name}_sound");
++        let id = match object.get(&key) {
++            None => "minecraft:intentionally_empty".to_string(),
++            // A holder is spelled either as its id string or, when it
++            // carries extra data, as `{"sound_id": ...}` (fire's break).
++            Some(raw) => raw
++                .as_str()
++                .or_else(|| raw.get("sound_id").and_then(Value::as_str))
++                .filter(|text| !text.is_empty())
++                .map(str::to_string)
++                .ok_or_else(|| format!("{name}: invalid {key}"))?,
++        };
++        let mut event = serde_json::Map::new();
++        event.insert("id".to_string(), Value::String(id));
++        sound.insert(event_name.to_string(), Value::Object(event));
++    }
++    Ok(Value::Object(sound))
++}
++
++/// 26.4.1's `BlockSoundSets.<FIELD>` -> the compact sound object. The
++/// fields are `ResourceKey`s; the values are the jar's
++/// `data/minecraft/block_sound_set/<field-lowercase>.json` documents.
++/// The field/file correspondence is checked both ways so a renamed set
++/// fails loudly instead of exporting a null sound column.
++fn block_sound_sets(jar: &Jar) -> Result<BTreeMap<String, Value>, String> {
++    let mut out = BTreeMap::new();
++    for (name, bytes) in jar.files.iter_files() {
++        let Some(stem) = name
++            .strip_prefix("data/minecraft/block_sound_set/")
++            .and_then(|rest| rest.strip_suffix(".json"))
++        else {
++            continue;
++        };
++        if stem.contains('/') {
++            continue;
++        }
++        let document: Value =
++            serde_json::from_slice(bytes).map_err(|error| format!("{name}: {error}"))?;
++        let value = block_sound_value(name, &document)?;
++        if out.insert(stem.to_ascii_uppercase(), value).is_some() {
++            return Err(format!("{name}: duplicate block sound set"));
++        }
++    }
++    if out.is_empty() {
++        return Err(
++            "jar has neither SoundType nor data/minecraft/block_sound_set/*.json".to_string(),
++        );
++    }
++    if let Some(class) = jar.class("net/minecraft/world/level/block/sounds/BlockSoundSets") {
++        for field in &class.fields {
++            if field.descriptor.contains("ResourceKey") && !out.contains_key(&field.name) {
++                return Err(format!(
++                    "BlockSoundSets.{} has no block_sound_set JSON",
++                    field.name
++                ));
++            }
++        }
++        for key in out.keys() {
++            if !class.fields.iter().any(|field| &field.name == key) {
++                return Err(format!("block_sound_set {key} has no BlockSoundSets field"));
++            }
++        }
++    }
++    Ok(out)
++}
++
++/// The sound field -> the compact sound object, under either registry:
++/// 26.3's `SoundType.<FIELD>` constructor table, or 26.4.1's
++/// `BlockSoundSets` JSON documents.
++fn sound_types(
++    jar: &Jar,
++    events: &BTreeMap<String, String>,
++) -> Result<BTreeMap<String, Value>, String> {
+     let mut out = BTreeMap::new();
+     let Some(class) = jar.class("net/minecraft/world/level/block/SoundType") else {
+-        return out;
++        let mut sets = block_sound_sets(jar)?;
++        sets.entry("EMPTY".to_string()).or_insert_with(empty_sound);
++        return Ok(sets);
+     };
+     let Some(code) = class
+         .methods
+@@ -1592,7 +1719,7 @@ fn sound_types(jar: &Jar, events: &BTreeMap<String, String>) -> BTreeMap<String,
+         .find(|method| method.name == "<clinit>")
+         .and_then(|method| method.code.as_ref())
+     else {
+-        return out;
++        return Err("SoundType has no initialiser".to_string());
+     };
+     let mut numbers: Vec<f32> = Vec::new();
+     let mut used: Vec<String> = Vec::new();
+@@ -1654,7 +1781,8 @@ fn sound_types(jar: &Jar, events: &BTreeMap<String, String>) -> BTreeMap<String,
+             _ => {}
+         }
+     }
+-    out
++    out.entry("EMPTY".to_string()).or_insert_with(empty_sound);
++    Ok(out)
+ }
+ 
+ /// A block's own registry id(s): `BlockItemIds.<FIELD>` / `BlockIds.<FIELD>`.
+@@ -1732,7 +1860,7 @@ fn read_ids(class: &classfile::ClassFile) -> (BTreeMap<String, String>, BTreeMap
+ // Registration scan
+ // ---------------------------------------------------------------------------
+ 
+-fn build_tables(jar: &Jar) -> Tables {
++fn build_tables(jar: &Jar) -> Result<Tables, String> {
+     let events = sound_events(jar);
+     let block_set_sound = block_set_sounds(jar);
+     let (wood_sound, wood_hanging_sound) = wood_sounds(jar, &block_set_sound);
+@@ -1742,16 +1870,16 @@ fn build_tables(jar: &Jar) -> Tables {
+         "WeatheringCopper$WeatherState".to_string(),
+         self_ordinals(jar, "net/minecraft/world/level/block/WeatheringCopper$WeatherState"),
+     );
+-    Tables {
++    Ok(Tables {
+         map_colours: map_colours(jar),
+         dye_colours,
+         dye_terracotta,
+-        sounds: sound_types(jar, &events),
++        sounds: sound_types(jar, &events)?,
+         wood_sound,
+         wood_hanging_sound,
+         block_set_sound,
+         enum_ordinals,
+-    }
++    })
+ }
+ 
+ fn self_ordinals(jar: &Jar, name: &str) -> BTreeMap<String, i32> {
+@@ -2366,7 +2494,7 @@ fn state_sound(
+ /// Derives every block's row from the jar.
+ pub fn rows(jar_path: &Path) -> Result<Rows, String> {
+     let jar = Jar::open(jar_path)?;
+-    let tables = Rc::new(build_tables(&jar));
++    let tables = Rc::new(build_tables(&jar)?);
+     let item_ids_class = jar
+         .class("net/minecraft/references/BlockItemIds")
+         .ok_or("no BlockItemIds")?;
+@@ -2446,6 +2574,11 @@ pub fn rows(jar_path: &Path) -> Result<Rows, String> {
+             None => (1usize, Vec::new()),
+         };
+         let Some(props) = resolved.get(block) else {
++            // The fallback row is this block's only sound source; a null
++            // there must not reach the exported table silently.
++            if fallback.get("sound").map_or(true, Value::is_null) {
++                return Err(format!("{block}: fallback row has no sound"));
++            }
+             let mut row = fallback.clone();
+             if let Some(spec) = inferred_family_colour(block, &tables) {
+                 apply_family_colour(
+@@ -2511,18 +2644,19 @@ pub fn rows(jar_path: &Path) -> Result<Rows, String> {
+             Value::Bool(props.requires_tool.unwrap_or(false)),
+         );
+         row.insert("speed_factor", float_value(props.speed.unwrap_or(1.0)));
+-        let sound = props
+-            .sound
+-            .as_ref()
+-            .and_then(|name| tables.sounds.get(name))
+-            .cloned()
+-            .unwrap_or_else(|| {
+-                tables
+-                    .sounds
+-                    .get("STONE")
+-                    .cloned()
+-                    .unwrap_or(Value::Null)
+-            });
++        // A named sound the table cannot resolve is an exporter bug (a
++        // renamed registry entry), not a reason to silently export the
++        // stone sound or a null column: fail the whole export loudly.
++        let sound = match &props.sound {
++            Some(name) => tables.sounds.get(name).cloned().ok_or_else(|| {
++                format!("{block}: sound {name} is not in the sound table")
++            })?,
++            None => tables
++                .sounds
++                .get("STONE")
++                .cloned()
++                .ok_or_else(|| format!("{block}: default STONE sound is missing"))?,
++        };
+         row.insert("sound", sound.clone());
+         // `map_color`: constant, dye, bed, or a per-state function.
+         let inferred;
+@@ -2618,6 +2752,11 @@ pub fn rows(jar_path: &Path) -> Result<Rows, String> {
+             map_colors.insert(index, values);
+         }
+         if block == "minecraft:decorated_pot" {
++            if !tables.sounds.contains_key("DECORATED_POT_CRACKED") {
++                return Err(format!(
++                    "{block}: DECORATED_POT_CRACKED is not in the sound table"
++                ));
++            }
+             let mut values = Vec::with_capacity(state_count);
+             for state in 0..state_count {
+                 values.push(state_sound(&tables, block, &properties, state, &sound));
+@@ -2831,3 +2970,61 @@ pub fn write(jar_path: &Path, root: &Path) -> Result<Coverage, String> {
+ 
+ 
+ 
++#[cfg(test)]
++mod block_sound_tests {
++    use super::*;
++
++    #[test]
++    fn block_sound_set_defaults_and_missing_events() {
++        // The honey block's document: no volume/pitch, all five events.
++        let honey = block_sound_value(
++            "honey_block.json",
++            &serde_json::json!({
++                "break_sound": "minecraft:block.honey_block.break",
++                "step_sound": "minecraft:block.honey_block.step",
++                "place_sound": "minecraft:block.honey_block.place",
++                "hit_sound": "minecraft:block.honey_block.hit",
++                "fall_sound": "minecraft:block.honey_block.fall",
++            }),
++        )
++        .unwrap();
++        assert_eq!(honey["volume"], serde_json::json!(1.0));
++        assert_eq!(honey["pitch"], serde_json::json!(1.0));
++        assert_eq!(honey["break"]["id"], "minecraft:block.honey_block.break");
++        // A set with absent events (cactus_flower): empty Optional events
++        // export as intentionally_empty, explicit floats are kept.
++        let partial = block_sound_value(
++            "partial.json",
++            &serde_json::json!({
++                "volume": 0.3,
++                "break_sound": "minecraft:block.cactus_flower.break",
++                "place_sound": "minecraft:block.cactus_flower.place",
++            }),
++        )
++        .unwrap();
++        assert_eq!(partial["volume"], serde_json::json!(0.3));
++        assert_eq!(partial["step"]["id"], "minecraft:intentionally_empty");
++        assert_eq!(partial["hit"]["id"], "minecraft:intentionally_empty");
++        assert_eq!(partial["fall"]["id"], "minecraft:intentionally_empty");
++        // The holder-object spelling (fire's break sound).
++        let fire = block_sound_value(
++            "fire.json",
++            &serde_json::json!({
++                "break_sound": {"sound_id": "minecraft:block.fire.extinguish"},
++            }),
++        )
++        .unwrap();
++        assert_eq!(fire["break"]["id"], "minecraft:block.fire.extinguish");
++        // Present-but-malformed is an error, not a silent default.
++        for bad in [
++            serde_json::json!([]),
++            serde_json::json!({"volume": null}),
++            serde_json::json!({"pitch": "1"}),
++            serde_json::json!({"volume": 1e100}),
++            serde_json::json!({"break_sound": ""}),
++            serde_json::json!({"break_sound": 3}),
++        ] {
++            assert!(block_sound_value("bad.json", &bad).is_err(), "{bad}");
++        }
++    }
++}
+diff --git a/port/hzr-export/src/gameplay_final.rs b/port/hzr-export/src/gameplay_final.rs
+index 2c087ce..6f0ea7e 100644
+--- a/port/hzr-export/src/gameplay_final.rs
++++ b/port/hzr-export/src/gameplay_final.rs
+@@ -674,6 +674,8 @@ impl Props {
+             }
+             "instrument" => self.instrument = arguments.first().and_then(field_name),
+             "sound" => self.sound = arguments.first().and_then(field_name),
++            // 26.4.1's explicit "no block sound" (the liquids).
++            "noSound" => self.sound = Some("EMPTY".to_string()),
+             "requiresCorrectToolForDrops" => self.requires_tool = true,
+             "randomTicks" => self.random_ticks = true,
+             "friction" => self.friction = arguments.first().and_then(as_float),
+@@ -843,10 +845,124 @@ fn sound_events(jar: &Jar) -> BTreeMap<String, String> {
+     out
+ }
+ 
+-fn sound_types(jar: &Jar, events: &BTreeMap<String, String>) -> BTreeMap<String, Value> {
++/// The empty sound (`SoundType.EMPTY` / 26.4.1's `noSound()`): every event
++/// is the intentionally-empty event, as 26.3's table already spells it.
++fn empty_sound() -> Value {
++    let mut sound = serde_json::Map::new();
++    sound.insert("volume".to_string(), float_value(1.0));
++    sound.insert("pitch".to_string(), float_value(1.0));
++    for name in ["break", "step", "place", "hit", "fall"] {
++        let mut event = serde_json::Map::new();
++        event.insert(
++            "id".to_string(),
++            Value::String("minecraft:intentionally_empty".to_string()),
++        );
++        sound.insert(name.to_string(), Value::Object(event));
++    }
++    Value::Object(sound)
++}
++
++/// One `data/minecraft/block_sound_set/<name>.json` document -> the compact
++/// sound object. Absent `volume`/`pitch` are the codec default 1.0; an
++/// absent `<event>_sound` is an empty `Optional`, i.e. the
++/// intentionally-empty event (26.3 spelled the same sets that way).
++/// Anything present but malformed is an error, never a silent default.
++fn block_sound_value(name: &str, document: &Value) -> Result<Value, String> {
++    let object = document
++        .as_object()
++        .ok_or_else(|| format!("{name}: not an object"))?;
++    let number = |key: &str| -> Result<f32, String> {
++        match object.get(key) {
++            None => Ok(1.0),
++            Some(raw) => raw
++                .as_f64()
++                .map(|value| value as f32)
++                .filter(|value| value.is_finite())
++                .ok_or_else(|| format!("{name}: invalid {key}")),
++        }
++    };
++    let mut sound = serde_json::Map::new();
++    sound.insert("volume".to_string(), float_value(number("volume")?));
++    sound.insert("pitch".to_string(), float_value(number("pitch")?));
++    for event_name in ["break", "step", "place", "hit", "fall"] {
++        let key = format!("{event_name}_sound");
++        let id = match object.get(&key) {
++            None => "minecraft:intentionally_empty".to_string(),
++            // A holder is spelled either as its id string or, when it
++            // carries extra data, as `{"sound_id": ...}` (fire's break).
++            Some(raw) => raw
++                .as_str()
++                .or_else(|| raw.get("sound_id").and_then(Value::as_str))
++                .filter(|text| !text.is_empty())
++                .map(str::to_string)
++                .ok_or_else(|| format!("{name}: invalid {key}"))?,
++        };
++        let mut event = serde_json::Map::new();
++        event.insert("id".to_string(), Value::String(id));
++        sound.insert(event_name.to_string(), Value::Object(event));
++    }
++    Ok(Value::Object(sound))
++}
++
++/// 26.4.1's `BlockSoundSets.<FIELD>` -> the compact sound object. The
++/// fields are `ResourceKey`s; the values are the jar's
++/// `data/minecraft/block_sound_set/<field-lowercase>.json` documents.
++/// The field/file correspondence is checked both ways so a renamed set
++/// fails loudly instead of exporting a null sound column.
++fn block_sound_sets(jar: &Jar) -> Result<BTreeMap<String, Value>, String> {
++    let mut out = BTreeMap::new();
++    for (name, bytes) in jar.files.iter_files() {
++        let Some(stem) = name
++            .strip_prefix("data/minecraft/block_sound_set/")
++            .and_then(|rest| rest.strip_suffix(".json"))
++        else {
++            continue;
++        };
++        if stem.contains('/') {
++            continue;
++        }
++        let document: Value =
++            serde_json::from_slice(bytes).map_err(|error| format!("{name}: {error}"))?;
++        let value = block_sound_value(name, &document)?;
++        if out.insert(stem.to_ascii_uppercase(), value).is_some() {
++            return Err(format!("{name}: duplicate block sound set"));
++        }
++    }
++    if out.is_empty() {
++        return Err(
++            "jar has neither SoundType nor data/minecraft/block_sound_set/*.json".to_string(),
++        );
++    }
++    if let Some(class) = jar.class("net/minecraft/world/level/block/sounds/BlockSoundSets") {
++        for field in &class.fields {
++            if field.descriptor.contains("ResourceKey") && !out.contains_key(&field.name) {
++                return Err(format!(
++                    "BlockSoundSets.{} has no block_sound_set JSON",
++                    field.name
++                ));
++            }
++        }
++        for key in out.keys() {
++            if !class.fields.iter().any(|field| &field.name == key) {
++                return Err(format!("block_sound_set {key} has no BlockSoundSets field"));
++            }
++        }
++    }
++    Ok(out)
++}
++
++/// The sound field -> the compact sound object, under either registry:
++/// 26.3's `SoundType.<FIELD>` constructor table, or 26.4.1's
++/// `BlockSoundSets` JSON documents.
++fn sound_types(
++    jar: &Jar,
++    events: &BTreeMap<String, String>,
++) -> Result<BTreeMap<String, Value>, String> {
+     let mut out = BTreeMap::new();
+     let Some(class) = jar.class("net/minecraft/world/level/block/SoundType") else {
+-        return out;
++        let mut sets = block_sound_sets(jar)?;
++        sets.entry("EMPTY".to_string()).or_insert_with(empty_sound);
++        return Ok(sets);
+     };
+     let Some(code) = class
+         .methods
+@@ -854,7 +970,7 @@ fn sound_types(jar: &Jar, events: &BTreeMap<String, String>) -> BTreeMap<String,
+         .find(|method| method.name == "<clinit>")
+         .and_then(|method| method.code.as_ref())
+     else {
+-        return out;
++        return Err("SoundType has no initialiser".to_string());
+     };
+     let mut numbers: Vec<f32> = Vec::new();
+     let mut used: Vec<String> = Vec::new();
+@@ -916,7 +1032,8 @@ fn sound_types(jar: &Jar, events: &BTreeMap<String, String>) -> BTreeMap<String,
+             _ => {}
+         }
+     }
+-    out
++    out.entry("EMPTY".to_string()).or_insert_with(empty_sound);
++    Ok(out)
+ }
+ 
+ /// `BlockItemIds.<FIELD>` -> the suffix `createSimpleColored` prefixes with the colour name.
+@@ -1008,14 +1125,14 @@ struct Maps {
+ }
+ 
+ impl Maps {
+-    fn read(jar: &Jar) -> Maps {
++    fn read(jar: &Jar) -> Result<Maps, String> {
+         let events = sound_events(jar);
+-        Maps {
++        Ok(Maps {
+             dye_map_colour: dye_map_colours(jar),
+             colours: map_colours(jar),
+-            sounds: sound_types(jar, &events),
++            sounds: sound_types(jar, &events)?,
+             suffixes: colour_suffixes(jar),
+-        }
++        })
+     }
+ }
+ 
+@@ -1199,7 +1316,7 @@ pub fn rows(jar_path: &Path) -> Result<Rows, String> {
+ /// Derives the rows; with `shapes` it also settles `can_occlude` from the occlusion shape.
+ fn derive(jar_path: &Path, shapes: Option<&shape_final::Evaluated>) -> Result<Rows, String> {
+     let jar = Jar::open(jar_path)?;
+-    let maps = Maps::read(&jar);
++    let maps = Maps::read(&jar)?;
+     let vm = Vm::new(&jar, maps.clone());
+     let registry = block::registry(jar_path)?;
+     let state_table = states::state_table(jar_path)?;
 diff --git a/port/hzr-export/src/items.rs b/port/hzr-export/src/items.rs
 index 578bae3..23a88fe 100644
 --- a/port/hzr-export/src/items.rs

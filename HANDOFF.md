@@ -228,3 +228,48 @@
 
 - Actions 首次运行 54 秒失败于 check-launcher-source --compile：上游 V2.0.5 NCLRDownloadCenter.swift 在 .toolbar 内用 if #available 条件内容，ToolbarContent 条件构建需 iOS 16，与 iOS 15 部署目标冲突（上游自身问题，与双引擎无关）。
 - 修复：resourceBrowser 按 iOS 16 分流，modern 保留原样，legacy 提供无条件工具栏版本。补丁再生后重推触发构建。
+
+## 检查点 32 · Yan 夜间安排（2026-12-22 00:15）
+
+- 构建 #4（c225376）预检全过，正在编译 26.4.1 引擎。Yan 去睡了，授权：若 IPA 构建成功，开始其他 Minecraft 版本的初始工作（查 Horizon 上游各版本覆盖、候选排序、引擎表架构准备等），整理后写提示词给 ChatGPT 做较难的点（引擎/数据层）。
+- 推送补丁每次需 Yan 点准许（卡上只有询问/拒绝，无始终允许）；夜间若构建失败需修复推送，等他醒来点，或攒好修复一次性推。
+
+## 检查点 33 · 双版 IPA 产出、仓库公开、26.4.1 冻结首测（2026-12-22）
+
+- 构建 #2–#4 依次失败于主机探针环境污染（IPHONEOS_DEPLOYMENT_TARGET/SDKROOT，f979b22/c225376 修复）与 Package 步 lipo -verify_arch 参数顺序写反（502284f 修复）；#5 成功但 artifact 路径缺 source/ 前缀只传了日志（ba699c2 网页改 workflow）；#6 成功（55m32s），IPA 127MB 含 NCLR264.framework、bundle id dev.zrxmaxlnx.nclr.single、未签名，交付 Yan 自签。
+- 私有仓库 Actions 额度 1891/2000 分钟（macOS 10 倍计费），Yan 同意后仓库 dtknlomit-netizen/NCLR-singleplayer 改公开，标准 runner 免费。仓库仅补丁/脚本/文档，无密钥/存档/JAR/资源。
+- 真机首测：26.3 正常；26.4.1 停 Narrator 欢迎页完全冻结，Continue 无反应，退后台回来动一帧，重启复现。生存建世界/存档/切换未测。
+- 当时假说：两引擎 winit 三个 ObjC 类同名（WinitUIWindow/WinitUIView/WinitUIViewController）回调误投。修复 fd0b686 在 prepare-single-264.sh 把 26.4.1 副本改名为 NCLR264Winit*（保留 Winit 子串供启动器识别）。GPT 保留意见：失焦 WaitUntil 33ms 定时唤醒本应推帧，焦点丢失不足以解释全冻；改名无效则查定时唤醒+日志。
+- Yan 要求开 sccache（mozilla-actions/sccache-action + RUSTC_WRAPPER/SCCACHE_GHA_ENABLED）；#8 YAML 缩进错，fe6775e 修复为 #9。Yan 要求每 20 分钟检查、容量取消自动重排、成功交付。
+
+## 检查点 34 · 五池排队、改名版交付仍冻、唤醒诊断（2026-12-23 至 12-24）
+
+- #9 反复容量取消至 50 次重跑上限（attempt #50，macOS arm64 无机器）。Yan 先选不换池开新 run（8c29ff7，#10 容量取消），后选两池并行（d8269c3，#11），再加 xcode-27 与两 Intel 共五池（f7333d5，#12：macos-latest/macos-15/xcode-27/macos-26-intel/macos-15-intel，artifact 名带池后缀，macos-15 系选 Xcode 26.3）。
+- #12 attempt #1 Intel 池编 26.4.1 用 1h45m，后 sccache 服务器崩溃挂 26.3 静态库步；attempt #7 Intel 池成功（3h59m43s，2026-12-24 06:49 CST），IPA 132,937,010 字节验证交付，拆包确认改名确已进包（主程序原名、framework 内 NCLR264Winit*）。
+- Yan 12-24 20:39 确认仍同症状冻结。导出 engine.log：触摸能到引擎、无 implemented in both 警告、loading 计数 0/120/240 后停、resource loader ok=false。
+- 备诊断+唤醒修复：winit diag 计数日志（wakeup/cleared/focused/touch/redraw）、observer 改 CommonModes、WaitUntil 等值重挂 timer、RawWindowMetalLayer 改名 vendored 副本。推送 2e188b6 为构建 #13。
+
+## 检查点 35 · 构建 #13/#14 唤醒版仍冻，日志推翻唤醒假说（2026-12-24 至 12-25）
+
+- #13 attempt #2 Intel 池链接报 framework IOKit not found（环境问题，同池曾成功）；attempt #5 代码错误：诊断计数 5 处 fetch_add 未处理返回值（#![deny(unused_results)]），cd282e2 修复推送为 #14。
+- #14 Intel 池成功（5h45m29s，12-25 06:57 CST），IPA 132,935,153 字节含 winit diag 字符串，交付 Yan。
+- Yan 12-25 21:13 导出新 engine.log 确认老问题。关键证据：flow=Poll、wakeups/cleared 空转至 67 万/174 万、focused=+0/-0、touches 计数正常、redraws=1、loading 计数停 480、loaded=false、resource loader ok=false。结论：winit 层健康，唤醒假说排除。
+
+## 检查点 36 · 根因定位：蜂蜜块导出漏数据，资源加载失败后冻结（2026-12-25）
+
+- 冻结链：26.4.1 资源加载真实失败（ok=false），错误字符串被吞（startup_menu.rs 只打 is_ok）；App::about_to_wait 取 Err 后 event_loop.exit()，iOS 忽略 exit；此后每帧因 error.is_some() 提前返回（loading_screen.rs:316-322），心跳停、不再重绘。触摸被处理但永不重绘，与症状吻合。redraws=1 正常（iOS 帧 AboutToWait 直画绕 winit 队列）；focused 计数有盲区且 Game.focused 初始 true。
+- 26.3 有三处 iOS 失败处理（错误日志+vanilla error UI、Packs 页展示 resource_error、iOS Err 提前 return 不走 exit），26.4.1 全缺。已回port推送 61c5ac7（构建 #15，后被取代不交付）。
+- 数据根因（ChatGPT 本地复现，Yan 截图转述；其额度已用完）：26.4.1 把 SoundType 类换成 BlockSoundSet 注册表，BlockSoundSets.HONEY_BLOCK 只是 ResourceKey，volume/pitch 在 jar 的 data/minecraft/block_sound_set/honey_block.json（无该字段，codec 默认 1.0）。旧导出器只认 SoundType，蜂蜜块条目缺 volume/pitch，引擎报 missing landing float。GPT 称只修蜂蜜块一条加载步骤即通过、26.3 同表逐字节不变、旧缓存被新校验拦截，正在重导查后续失败点。
+- Muse 独立实现并推送 5866428：port/hzr-export/src/block.rs 通用修复（注册扫描认 BlockSoundSets、无 SoundType 时从 block_sound_set/*.json 读 volume/pitch 缺省 1.0、extras 解析不到导出报错不静默写坏表）；port/hzr-device/src/release.rs verify_metadata 新增 landing 表校验（条数、蜂蜜块 volume/pitch 合法 hex float、耕地 base），坏缓存启动校验失败走 prepareResources 重导，附单元测试。
+- 本地验证：真实 jar 导出 26.4.1 蜂蜜块 volume/pitch=3f800000（1.0），与旧表仅此一条不同（1311 条，+39 字节）；26.3 表逐字节不变（78400 字节 identical）；hzr-device release 测试 2/2、hzr-export-shapes block 测试 4/4 通过。slim patch 24782 行/72 文件。
+- 构建 #16（5866428，run 51793360644）：attempt #1 Intel 池 runner 失联基础设施失败，attempt #2 于 12-25 22:41 CST Intel 池开始编（Prepare and build vanilla 26.4.1），其余四池容量取消；20 分钟检查跟进，只交付含 5866428 的 IPA。#15 已取消/取代不交付。
+- 未验证：真机欢迎页/建世界/存档/切换全未测，不声称通过；其他仍引用 SoundType 的表（gameplay 等）在 26.4.1 是否完整未查；蜂蜜修复后后续加载失败点未全查；26.4.1 模组未接线、无光影、无专用切换 UI、聊天键盘避让 stub 降级仍在。
+- 下一步：#16 成功交付 Yan 测欢迎页 Continue、建生存世界、保存退出重进、切回 26.3 查世界完好；异常导出 engine.log 看 startup resource load failed 行。双版验收后按 chatgpt-plan 路线：引擎表重构、26.4 第三版试点、1.21.11 导出器试验（需 Yan 授权下载官方 jar）、26.4.1 模组接线。
+
+## 检查点 37 · #16 真机成功；gameplay 音效真修复+加固同轮（2026-12-26）
+
+- 构建 #16（5866428）macos-26-intel 成功（4h30m，03:11 CST），IPA 132,938,242 字节交付。Yan 12-26 14:27 报告真机成功（26.4.1 欢迎页/进游戏不再冻结）。生存存档/退出重进/双向切换完整验收仍待逐项确认，不扩大声称。
+- ChatGPT 复核（review-1226）P1 证实：26.4.1 gameplay-facts sound 整列 null（37840/37840 状态、1311/1311 方块），26.3 正常；方块音效静默丢失、不冻结。
+- 本轮同轮合入（未推送）：① gameplay 真修复 5 文件（hzr-bytecode interp noSound、hzr-export-shapes archive iter_files、gameplay_base/exact/final 三层 sound_types 改 Result，无 SoundType 时解析 block_sound_set/*.json 严格校验 volume/pitch/五事件、BlockSoundSets 字段与 JSON 双向核对、合成 EMPTY、捕获侧认 BlockSoundSets/noSound/hangingSignSoundSet、未知引用/默认 STONE 缺失/decorated_pot 缺 cracked 一律报错不静默 null）；② review-1226 landing 加固补丁（block.rs 严格 JSON 数值、release.rs 有限 f32/8位hex/bounce/base/ID 集合校验）；③ 新增缓存失效：hzr-device verify_tables 字节扫描 gameplay-facts.json 的 "sound":null，旧缓存树（landing 已新、gameplay 仍 null）启动校验被拒走重备。
+- 验证：真实 jar 全量重导 26.4.1 derived 24776、Verified 1311/37844，audit sound_bad_state/block=0/0，蜂蜜 volume/pitch=3f800000；26.3 重导 gameplay-facts 与 landing 两表与旧导出逐字节相同（sha256 一致）；旧 26.4.1 树 verify_release 被拒、26.3 树通过。测试 hzr-device lib 19/19、hzr-export-gameplay lib 14/14、hzr-export-shapes lib 103/103。
+- 已知残留：51 个 wall 变体在 26.4.1 导出 STONE 音效（既有 wallVariant copy 缺口，hardness/map_color 同错，非本轮引入）；真机音效播放与旧缓存重备未测。下一步：推送构建，Yan 测 26.4.1 方块放置/破坏声音+完整双版验收。
