@@ -8,3 +8,9 @@
 3. A3 世界写保护入口清单见 HANDOFF 38。
 
 请重点审查 A2 表设计（生成器/登记表字段/能力位）与上游合并时机建议。边界：不上传 JAR/资源/存档/凭据；不声称真机通过 A2。
+
+## 追加（检查点 39，A2 审查两点修复）
+1. single-abi.py 已逐引擎独立校验：ENGINE_ID=DIR 显式传各自源码目录，未知 id/缺目录/错树均报错，--exports 按引擎输出。
+2. 登记表补全 resources 哈希/blocks/states、markers、source_dir、patch、archive_sha256、framework_bundle_id；check-single-resources/prepare/embed/build.sh/verify-launcher-ipa/两测试均改读登记表，脚本层无双版本硬编码（workflow 步骤名/IPA 名除外，加第三版时改）。
+3. 上游 V2.1.3 新增 7 接口、5 个后置声明生成器不纳入路由，已记入登记表 note，合并时显式处理；本轮不混入。
+顺序不变：#17 真机 → A2 回归 → A3 → 独立分支 26.4。

@@ -437,19 +437,36 @@ index 0000000..73b2dc5
 +#define horizon_ios_text_commit(...) NCLRCurrentEngine()->api.text_commit(__VA_ARGS__)
 +#define horizon_ios_touch(...) NCLRCurrentEngine()->api.touch(__VA_ARGS__)
 diff --git a/ios/build.sh b/ios/build.sh
-index 6c154ae..9582154 100644
+index 6c154ae..63debc3 100644
 --- a/ios/build.sh
 +++ b/ios/build.sh
-@@ -68,6 +68,9 @@ rm -rf "$OUT" "$DIST"
+@@ -68,6 +68,11 @@ rm -rf "$OUT" "$DIST"
  mkdir -p "$APP" "$DIST"
  
  nclr_compile_ios_sources "$MAIN_SOURCE" "$OUT/Objects"
 +if grep -Fq 'NCLRSingleEngine.h' "$MAIN_SOURCE"; then
-+    source "$ROOT/scripts/embed-single-264.sh"
++    for engine_id in $(python3 -c "import json;print(' '.join(e['engine_id'] for e in json.load(open('$ROOT/scripts/engine-registry.json'))['engines'] if e['framework']))"); do
++        NCLR_ENGINE_ID="$engine_id" source "$ROOT/scripts/embed-single-264.sh"
++    done
 +fi
  
  "${IOS_LINKER[@]}" \
      -Xlinker -stack_size -Xlinker 0xA000000 \
+@@ -192,11 +197,12 @@ fi
+ 
+ # The engine app looks for a prepared resource tree in its bundle. It stays
+ # empty in the development package: Mojang assets are never bundled.
+-mkdir -p "$APP/horizon-client/26.3"
++base_release=$(python3 -c "import json;print(json.load(open('$ROOT/scripts/engine-registry.json'))['engines'][0]['release_id'])")
++mkdir -p "$APP/horizon-client/$base_release"
+ 
+ if [ -n "${RESOURCE_DIR:-}" ]; then
+     test -f "$RESOURCE_DIR/horizon-resources.json"
+-    cp -R "$RESOURCE_DIR/"* "$APP/horizon-client/26.3/"
++    cp -R "$RESOURCE_DIR/"* "$APP/horizon-client/$base_release/"
+ fi
+ 
+ # Compile the native Icon Composer app icon before signing.
 diff --git a/ios/compile-app-icon.sh b/ios/compile-app-icon.sh
 index f957a8f..950a1d7 100644
 --- a/ios/compile-app-icon.sh
@@ -24247,10 +24264,10 @@ index 12a04e8..4169424 100644
  }
 diff --git a/scripts/check-single-resources.py b/scripts/check-single-resources.py
 new file mode 100644
-index 0000000..f68c694
+index 0000000..0e3e2a4
 --- /dev/null
 +++ b/scripts/check-single-resources.py
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,142 @@
 +#!/usr/bin/env python3
 +"""Check iOS/Rust pins. --jars DIR also verifies inputs for the real_jar example.
 +
@@ -24284,20 +24301,33 @@ index 0000000..f68c694
 +    registry = json.loads((ROOT / "scripts/engine-registry.json").read_text())
 +    registered = {e["release_id"]: e for e in registry["engines"]}
 +    require(set(pins) == set(registered), "iOS release list differs from engine registry")
++    # Registry is the single source: iOS pins must match it exactly.
 +    for version, pin in pins.items():
-+        entry = registered[version]
-+        require(pin["world"] == entry["data_version"] and pin["protocol"] == entry["protocol"],
-+                f"{version}: registry DataVersion/protocol differ")
++        entry, res = registered[version], registered[version]["resources"]
++        require(pin == {"version": res["version_sha1"], "client": res["client_sha1"],
++                        "index": res["index_sha1"], "world": entry["data_version"],
++                        "protocol": entry["protocol"]},
++                f"{version}: iOS pins differ from engine registry")
 +    rust = (ROOT / "port/hzr-device/src/release.rs").read_text()
 +    rows = dict(re.findall(r'Release\s*\{\s*id:\s*"([\d.]+)",([^}]*)\}', rust))
 +    require(rows.keys() == pins.keys(), "Rust and iOS release lists differ")
 +    for version, pin in pins.items():
 +        for key in ("version", "client", "index"):
 +            require(re.fullmatch("[0-9a-f]{40}", pin[key]), f"{version} bad {key} SHA-1")
-+        row = dict(re.findall(r'(\w+):\s*("[0-9a-f]+"|\d+)', rows[version]))
++        row = dict(re.findall(r'(\w+):\s*("[^"]+"|\d+)', rows[version]))
 +        for key in ("world", "protocol", "client", "index"):
 +            field = key + "_sha1" if key in ("client", "index") else key
 +            require(row.get(field) == json.dumps(pin[key]), f"{version}: Rust {field} differs")
++        res = registered[version]["resources"]
++        require(row.get("blocks") == str(res["blocks"])
++                and row.get("registry_states") == str(res["registry_states"])
++                and row.get("engine_id") == json.dumps(registered[version]["engine_id"]),
++                f"{version}: Rust blocks/states/engine_id differ from registry")
++        res = registered[version]["resources"]
++        require(row.get("blocks") == str(res["blocks"])
++                and row.get("registry_states") == str(res["registry_states"])
++                and row.get("engine_id") == json.dumps(registered[version]["engine_id"]),
++                f"{version}: Rust blocks/states/engine_id differ from registry")
 +    print("iOS and Rust release pins agree")
 +    return pins
 +
@@ -24320,7 +24350,7 @@ index 0000000..f68c694
 +    Path(tmp.name).replace(path)
 +
 +
-+def check_inputs(version, pin, folder, download):
++def check_inputs(version, pin, markers, folder, download):
 +    metadata = folder / f"{version}.json"
 +    url = f"https://piston-meta.mojang.com/v1/packages/{pin['version']}/{version}.json"
 +    verify_file(metadata, url, pin["version"], None, download)
@@ -24339,9 +24369,9 @@ index 0000000..f68c694
 +                (version, pin["world"], pin["protocol"], True), f"{version}: invalid version.json")
 +        recipe = "data/minecraft/recipe/calcite_slab.json"
 +        biome = "data/minecraft/worldgen/biome/ice_caves.json"
-+        for name in (recipe, biome):
-+            require((name in client.namelist()) == (version == "26.4.1"), f"{version}: wrong {name}")
-+        if version == "26.4.1":
++        for name, key in ((recipe, "calcite_slab"), (biome, "ice_caves")):
++            require((name in client.namelist()) == markers[key], f"{version}: wrong {name}")
++        if markers["calcite_slab"]:
 +            slab = json.loads(client.read(recipe))
 +            require(slab["key"]["#"] == "minecraft:calcite" and slab["pattern"] == ["###"] and
 +                    slab["result"] == {"id": "minecraft:calcite_slab", "count": 6},
@@ -24360,7 +24390,8 @@ index 0000000..f68c694
 +    with ThreadPoolExecutor(4) as workers:
 +        list(workers.map(check_asset, sorted(wanted)))
 +    print(f"{version}: world={pin['world']} protocol={pin['protocol']} "
-+          f"calcite_slab+ice_caves={version == '26.4.1'} verified export objects={len(wanted)}")
++          f"calcite_slab={markers['calcite_slab']} ice_caves={markers['ice_caves']} "
++          f"verified export objects={len(wanted)}")
 +
 +
 +def main():
@@ -24370,61 +24401,81 @@ index 0000000..f68c694
 +    args = parser.parse_args()
 +    if args.download and not args.jars:
 +        parser.error("--download requires --jars DIR")
++    registry = json.loads((ROOT / "scripts/engine-registry.json").read_text())
++    markers = {e["release_id"]: e["markers"] for e in registry["engines"]}
 +    for version, pin in release_pins().items():
 +        if args.jars:
-+            check_inputs(version, pin, args.jars, args.download)
++            check_inputs(version, pin, markers[version], args.jars, args.download)
 +
 +
 +if __name__ == "__main__":
 +    main()
 diff --git a/scripts/embed-single-264.sh b/scripts/embed-single-264.sh
 new file mode 100644
-index 0000000..106b68f
+index 0000000..bcf7ccf
 --- /dev/null
 +++ b/scripts/embed-single-264.sh
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,54 @@
 +#!/bin/bash
 +# Source from ios/build.sh after compiling the shell. Give ld a finite export
 +# list so Rust internals and the second copy of winit never bind across images.
-+engine_dir="${HORIZON_264_DIR:-$ROOT/.local/horizon-264}"
++# Engine identity from the registry; NCLR_ENGINE_ID selects which
++# framework engine to embed (default: first registered framework engine).
++eval "$(python3 - "$ROOT" "${NCLR_ENGINE_ID:-}" <<'PYEOF'
++import json, shlex, sys
++reg = json.load(open(sys.argv[1] + "/scripts/engine-registry.json"))
++cands = [x for x in reg["engines"] if x["framework"]]
++e = next((x for x in cands if x["engine_id"] == sys.argv[2]), cands[0])
++fw = e["framework"][:-len(".framework")]
++for k, v in [("engine_id", e["engine_id"]), ("release_id", e["release_id"]),
++             ("data_version", str(e["data_version"])), ("framework_name", fw),
++             ("framework_bundle_id", e["framework_bundle_id"]),
++             ("default_engine_dir", e["source_dir"]),
++             ("exports_name", e["symbol_prefix"].rstrip("_") + ".exports"),
++             ("symbols_name", e["symbol_prefix"].rstrip("_") + ".symbols")]:
++    print(f"{k}={shlex.quote(v)}")
++PYEOF
++)"
++engine_dir="${HORIZON_264_DIR:-$ROOT/$default_engine_dir}"
 +library="${NCLR_264_LIBRARY:-$engine_dir/target/$RUST_TARGET/$PROFILE/libhorizon_ios.a}"
 +test -s "$library"
-+framework="$APP/Frameworks/NCLR264.framework"
++framework="$APP/Frameworks/$framework_name.framework"
 +mkdir -p "$framework"
-+python3 "$ROOT/scripts/single-abi.py" "$engine_dir" > "$OUT/nclr264.exports"
++python3 "$ROOT/scripts/single-abi.py" --allow-missing --exports "$engine_id" "$engine_id=$engine_dir" > "$OUT/$exports_name"
 +retain=()
 +while IFS= read -r symbol; do
 +    retain+=(-Xlinker -u -Xlinker "$symbol")
-+done < "$OUT/nclr264.exports"
++done < "$OUT/$exports_name"
 +xcrun --sdk "$SDK_NAME" clang -target "$IOS_TARGET" -isysroot "$SDK" -dynamiclib \
-+    -install_name @rpath/NCLR264.framework/NCLR264 \
-+    -Xlinker -exported_symbols_list -Xlinker "$OUT/nclr264.exports" "${retain[@]}" \
++    -install_name "@rpath/$framework_name.framework/$framework_name" \
++    -Xlinker -exported_symbols_list -Xlinker "$OUT/$exports_name" "${retain[@]}" \
 +    -Wl,-dead_strip "$library" -lc++ -lz -liconv -lresolv \
 +    -framework UIKit -framework Foundation -framework CoreFoundation -framework CoreGraphics \
 +    -framework CoreImage -framework Metal -framework QuartzCore -framework Security \
 +    -framework IOKit -framework AudioToolbox -framework CoreAudio -framework AVFoundation \
 +    -framework CoreMotion -framework GameController -framework CoreHaptics \
 +    -framework ImageIO -framework UniformTypeIdentifiers -framework SystemConfiguration \
-+    -o "$framework/NCLR264"
-+python3 - "$framework/Info.plist" "$IPHONEOS_DEPLOYMENT_TARGET" "$BUNDLE_PLATFORM" <<'PY'
++    -o "$framework/$framework_name"
++python3 - "$framework/Info.plist" "$IPHONEOS_DEPLOYMENT_TARGET" "$BUNDLE_PLATFORM" \
++    "$framework_bundle_id" "$framework_name" "$release_id" "$data_version" <<'PY'
 +import plistlib, sys
 +with open(sys.argv[1], "wb") as f:
-+    plistlib.dump(dict(CFBundleIdentifier="dev.nclr.single.engine264",
-+                       CFBundleExecutable="NCLR264", CFBundleName="NCLR264",
++    plistlib.dump(dict(CFBundleIdentifier=sys.argv[4],
++                       CFBundleExecutable=sys.argv[5], CFBundleName=sys.argv[5],
 +                       CFBundleInfoDictionaryVersion="6.0", CFBundlePackageType="FMWK",
-+                       CFBundleShortVersionString="26.4.1", CFBundleVersion="5141",
++                       CFBundleShortVersionString=sys.argv[6], CFBundleVersion=sys.argv[7],
 +                       MinimumOSVersion=sys.argv[2], CFBundleSupportedPlatforms=[sys.argv[3]]), f)
 +PY
-+xcrun nm -gUj "$framework/NCLR264" > "$OUT/nclr264.symbols"
-+while IFS= read -r symbol; do grep -Fxq "$symbol" "$OUT/nclr264.symbols"; done < "$OUT/nclr264.exports"
++xcrun nm -gUj "$framework/$framework_name" > "$OUT/$symbols_name"
++while IFS= read -r symbol; do grep -Fxq "$symbol" "$OUT/$symbols_name"; done < "$OUT/$exports_name"
 +codesign --force --sign "${NCLR_SIGNING_IDENTITY:--}" --timestamp=none "$framework"
-+IOS_LINKER+=(-F "$APP/Frameworks" -framework NCLR264)
++IOS_LINKER+=(-F "$APP/Frameworks" -framework "$framework_name")
 diff --git a/scripts/engine-registry.json b/scripts/engine-registry.json
 new file mode 100644
-index 0000000..46f3e99
+index 0000000..19d5740
 --- /dev/null
 +++ b/scripts/engine-registry.json
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,65 @@
 +{
 +  "engines": [
 +    {
@@ -24440,6 +24491,21 @@ index 0000000..46f3e99
 +        "wasm_mods": true,
 +        "direct_background": true,
 +        "keyboard_overlap": true
++      },
++      "source_dir": ".local/horizon",
++      "patch": null,
++      "archive_sha256": null,
++      "framework_bundle_id": null,
++      "resources": {
++        "version_sha1": "8a56e718e635b6285e362744be29149f3402cc6c",
++        "client_sha1": "e877b6a07acd633fb3bb475002175cec036e7b87",
++        "index_sha1": "56132402bccfa768f4c4d8f2a9db1f9df3fa8dfe",
++        "blocks": 1286,
++        "registry_states": 35723
++      },
++      "markers": {
++        "calcite_slab": false,
++        "ice_caves": false
 +      }
 +    },
 +    {
@@ -24455,9 +24521,25 @@ index 0000000..46f3e99
 +        "wasm_mods": false,
 +        "direct_background": false,
 +        "keyboard_overlap": false
++      },
++      "source_dir": ".local/horizon-264",
++      "patch": "patches/single-264.patch",
++      "archive_sha256": "c7dfab0cc6ad93163f1ce3cfe4a3432292bc5bd4e401485f68d82f501a532af1",
++      "framework_bundle_id": "dev.nclr.single.engine264",
++      "resources": {
++        "version_sha1": "2e78ccd27d8b41f8450ba452a9d47689ee544578",
++        "client_sha1": "c51ee711a01fe08367403248f57ab6be85b372ac",
++        "index_sha1": "0ce67b61b37acccf33b9851b92095c2b8343f9a9",
++        "blocks": 1311,
++        "registry_states": 37840
++      },
++      "markers": {
++        "calcite_slab": true,
++        "ice_caves": true
 +      }
 +    }
-+  ]
++  ],
++  "note": "Single source of truth: adding an engine = one entry here + its source tree/patch; scripts, packaging and tests read this file. Upstream V2.1.3 merge note: 7 new lifecycle/keyboard/launcher interfaces, 5 declared after the routing block are NOT picked up by generate-engine-registry.py; handle explicitly when merging upstream (deferred, do not mix into this round)."
 +}
 diff --git a/scripts/generate-engine-registry.py b/scripts/generate-engine-registry.py
 new file mode 100644
@@ -24657,22 +24739,33 @@ index 8f9cea8..ace9dc1 100644
      destination="$HORIZON_DIR/crates/horizon-${module#*:}"
 diff --git a/scripts/prepare-single-264.sh b/scripts/prepare-single-264.sh
 new file mode 100755
-index 0000000..b7634b5
+index 0000000..655ff55
 --- /dev/null
 +++ b/scripts/prepare-single-264.sh
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,65 @@
 +#!/bin/bash
 +# Prepare an independent source tree. Never patch a user's existing checkout.
 +set -euo pipefail
 +root="$(cd "$(dirname "$0")/.." && pwd)"
-+pin=c79112827764d3f24d0cad6f8c599ddd94981b5c
-+dst="${HORIZON_264_DIR:-$root/.local/horizon-264}"
++# Engine identity comes from the registry (single source of truth).
++eval "$(python3 - "$root" <<'PYEOF'
++import json, shlex, sys
++reg = json.load(open(sys.argv[1] + "/scripts/engine-registry.json"))
++e = [x for x in reg["engines"] if x["framework"]][0]
++for k, v in [("engine_id", e["engine_id"]), ("release_id", e["release_id"]),
++             ("pin", e["horizon_commit"]), ("archive_sha256", e["archive_sha256"]),
++             ("patch_file", e["patch"]), ("objc_prefix", e["objc_class_prefix"]),
++             ("default_dst", e["source_dir"])]:
++    print(f"{k}={shlex.quote(v)}")
++PYEOF
++)"
++dst="${HORIZON_264_DIR:-$root/$default_dst}"
 +mkdir -p "$(dirname "$dst")"
 +if [ -e "$dst" ]; then echo "Choose a fresh HORIZON_264_DIR: $dst" >&2; exit 1; fi
 +stage="$(mktemp -d "$dst.XXXXXXXX")"
 +trap 'rm -rf "$stage"' EXIT
 +if [ -n "${HORIZON_264_ARCHIVE:-}" ]; then
-+    printf '%s  %s\n' c7dfab0cc6ad93163f1ce3cfe4a3432292bc5bd4e401485f68d82f501a532af1 "$HORIZON_264_ARCHIVE" | shasum -a 256 -c -
++    printf '%s  %s\n' "$archive_sha256" "$HORIZON_264_ARCHIVE" | shasum -a 256 -c -
 +    tar -xzf "$HORIZON_264_ARCHIVE" -C "$stage" --strip-components=1
 +else
 +    git -C "$stage" init -q
@@ -24680,7 +24773,7 @@ index 0000000..b7634b5
 +    test "$(git -C "$stage" rev-parse FETCH_HEAD)" = "$pin"
 +    git -C "$stage" checkout -q --detach FETCH_HEAD
 +fi
-+GIT_CEILING_DIRECTORIES="$(dirname "$stage")" git -C "$stage" apply "$root/patches/single-264.patch"
++GIT_CEILING_DIRECTORIES="$(dirname "$stage")" git -C "$stage" apply "$root/$patch_file"
 +git -C "$stage" apply "$root/patches/nclr-pointer-no-grip-tests.patch"
 +# port/ is the source of truth for single.rs (V2.0.5 keyboard stub lives there)
 +cp "$root/port/horizon-ios/src/single.rs" "$stage/crates/horizon-ios/src/single.rs"
@@ -24701,75 +24794,121 @@ index 0000000..b7634b5
 +# never-launched 26.3 app state. Rename this copy's classes (keep "Winit"
 +# substring: launcher identifies the game window by it).
 +for f in window view_controller view; do
-+  sed -i '' -e 's/"WinitUIWindow"/"NCLR264WinitUIWindow"/' \
-+    -e 's/"WinitUIViewController"/"NCLR264WinitUIViewController"/' \
-+    -e 's/"WinitUIView"/"NCLR264WinitUIView"/' \
++  sed -i '' -e "s/\"WinitUIWindow\"/\"$objc_prefix\"WinitUIWindow\"/" \
++    -e "s/\"WinitUIViewController\"/\"$objc_prefix\"WinitUIViewController\"/" \
++    -e "s/\"WinitUIView\"/\"$objc_prefix\"WinitUIView\"/" \
 +    "$stage/third_party/winit/src/platform_impl/ios/$f.rs"
 +done
 +render="$stage/crates/horizon-client-render/src"
 +mkdir -p "$render/touch/assets" "$render/controlify_assets"
 +cp -R "$root/assets/bedrock-touch/." "$render/touch/assets/"
 +cp -R "$root/assets/controlify/controller" "$root/assets/controlify/ui" "$render/controlify_assets/"
-+python3 "$root/scripts/single-abi.py" "$stage" >/dev/null
++python3 "$root/scripts/single-abi.py" --allow-missing "$engine_id=$stage" >/dev/null
 +(cd "$stage" && cargo metadata --no-deps --format-version 1 >/dev/null)
 +mv "$stage" "$dst"
 +trap - EXIT
-+echo "Prepared 26.4.1 engine $pin at $dst"
++echo "Prepared $release_id engine $pin at $dst"
 diff --git a/scripts/single-abi.py b/scripts/single-abi.py
 new file mode 100755
-index 0000000..40356ea
+index 0000000..8692b34
 --- /dev/null
 +++ b/scripts/single-abi.py
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,89 @@
 +#!/usr/bin/env python3
 +"""Validate each registered engine's Rust entry table against the launcher.
 +
-+Registry-driven (scripts/engine-registry.json): the base engine exports
-+horizon_ios_*; every other engine must export the same entries under its
-+own symbol prefix with identical signatures, and the generated header
-+table must reference exactly those symbols. Prints the exported symbol
-+list for the stage engine passed as argv[1] (prepare-single-264.sh).
++Per-engine independent validation: every non-base engine is checked
++against ITS OWN source tree, passed explicitly as ENGINE_ID=DIR
++(repeatable). A third engine therefore cannot be validated against the
++second engine's symbols. Without --allow-missing, every registered
++non-base engine must have a directory. --exports ENGINE_ID prints that
++engine's exported symbol list (embed-single-264.sh).
 +"""
++import argparse
 +import json
 +import re
-+import sys
 +from pathlib import Path
 +
 +root = Path(__file__).resolve().parents[1]
 +registry = json.loads((root / "scripts/engine-registry.json").read_text())
 +engines = registry["engines"]
++by_id = {e["engine_id"]: e for e in engines}
++
++parser = argparse.ArgumentParser(description=__doc__)
++parser.add_argument("dirs", nargs="*", metavar="ENGINE_ID=DIR")
++parser.add_argument("--exports", metavar="ENGINE_ID")
++parser.add_argument("--allow-missing", action="store_true",
++                    help="only validate engines whose directory is given "
++                         "(prepare/embed of one engine at a time)")
++args = parser.parse_args()
++
++stage_dirs = {}
++for item in args.dirs:
++    if "=" not in item:
++        parser.error(f"expected ENGINE_ID=DIR, got {item!r} "
++                     f"(registered: {', '.join(by_id)})")
++    engine_id, _, path = item.partition("=")
++    if engine_id not in by_id:
++        parser.error(f"unknown engine {engine_id!r} (registered: {', '.join(by_id)})")
++    if engine_id == engines[0]["engine_id"]:
++        parser.error("base engine is validated from port/horizon-ios, not a stage dir")
++    stage_dirs[engine_id] = Path(path)
++
 +header = (root / 'ios/NCLRSingleEngine.h').read_text()
 +shell = (root / 'ios/main_l1.m').read_text()
 +old = (root / "port/horizon-ios/src/lib.rs").read_text()
-+stage = Path(sys.argv[1]) / "crates/horizon-ios/src"
-+new = (stage / "lib.rs").read_text() + (stage / "single.rs").read_text()
 +runtime = shell[shell.index("extern int horizon_ios_run"):shell.index('#import "NCLRSingleEngine.h"')]
 +required = set(re.findall(r'\bhorizon_ios_(\w+)\(', runtime)) - {'file_picker_done', 'set_file_picker_hook'}
++entries = sorted(required | {'data_version'})
 +
-+def signature(source, name):
-+    pos = source.index('pub extern "C" fn ' + name + '(')
++
++def signature(source, name, engine_id):
++    marker = 'pub extern "C" fn ' + name + '('
++    if marker not in source:
++        raise SystemExit(f'{engine_id}: missing native entry point {name}')
++    pos = source.index(marker)
 +    if not source[:pos].rstrip().endswith('#[unsafe(no_mangle)]'):
-+        raise SystemExit(f'{name} is not exported')
++        raise SystemExit(f'{engine_id}: {name} is not exported')
 +    return re.sub(r'\s+', '', source[pos:source.index('{', pos)].split(name, 1)[1])
 +
++
++exports = {}
 +for engine in engines:
 +    prefix = engine["symbol_prefix"]
-+    for name in sorted(required | {'data_version'}):
++    for name in entries:
 +        if f".{name} = {prefix}{name}," not in header:
 +            raise SystemExit(f"header table missing {prefix}{name}")
 +    if engine is engines[0]:
++        for name in entries:
++            signature(old, 'horizon_ios_' + name, engine["engine_id"])
 +        continue
-+    # Stage tree is the (single) non-base engine being prepared.
-+    for name in sorted(required | {'data_version'}):
-+        if signature(old, 'horizon_ios_' + name) != signature(new, prefix + name):
-+            raise SystemExit(f'incompatible native entry point {name}')
-+        print('_' + prefix + name)
++    stage = stage_dirs.get(engine["engine_id"])
++    if stage is None:
++        if args.allow_missing:
++            continue
++        raise SystemExit(f"{engine['engine_id']}: no source dir given "
++                         f"(pass {engine['engine_id']}=DIR)")
++    src = stage / "crates/horizon-ios/src"
++    new = (src / "lib.rs").read_text() + (src / "single.rs").read_text()
++    symbols = []
++    for name in entries:
++        if signature(old, 'horizon_ios_' + name, engines[0]["engine_id"]) != \
++                signature(new, prefix + name, engine["engine_id"]):
++            raise SystemExit(f"{engine['engine_id']}: incompatible native entry point {name}")
++        symbols.append('_' + prefix + name)
++    exports[engine["engine_id"]] = symbols
++
++if args.exports:
++    if args.exports not in exports:
++        raise SystemExit(f"--exports {args.exports}: engine not validated "
++                         f"(validated: {', '.join(exports) or 'none'})")
++    print("\n".join(exports[args.exports]))
 diff --git a/scripts/test-single-profiles.py b/scripts/test-single-profiles.py
 new file mode 100644
-index 0000000..dc49c50
+index 0000000..7c679bf
 --- /dev/null
 +++ b/scripts/test-single-profiles.py
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,85 @@
 +#!/usr/bin/env python3
 +"""Compile the real Foundation model and profile persistence methods on macOS."""
 +import argparse
@@ -24780,6 +24919,8 @@ index 0000000..dc49c50
 +from tempfile import TemporaryDirectory
 +
 +root = Path(__file__).resolve().parents[1]
++_engines = json.loads((root / "scripts/engine-registry.json").read_text())["engines"]
++_base, _second = _engines[0]["release_id"], _engines[1]["release_id"]
 +code = (root / "ios/main_l1.m").read_text()
 +
 +def between(a, b):
@@ -24810,20 +24951,20 @@ index 0000000..dc49c50
 +    @autoreleasepool {
 +        home = [NSString stringWithUTF8String:argv[1]];
 +        NCLRStore *store = [NCLRStore new];
-+        assert([NCLRPlayable(store.selected) isEqual:@"26.3"]);
++        assert([NCLRPlayable(store.selected) isEqual:@"''' + _base + r'''"]);
 +        assert(store.versions.count == 4);
-+        assert([NCLRPlayable(store.versions[1]) isEqual:@"26.3"]);
++        assert([NCLRPlayable(store.versions[1]) isEqual:@"''' + _base + r'''"]);
 +        assert(!NCLRPlayable(store.versions[2]));
 +        [store selectVersion:store.versions[3]];
 +        store = [NCLRStore new];
-+        assert([NCLRPlayable(store.selected) isEqual:@"26.4.1"]);
++        assert([NCLRPlayable(store.selected) isEqual:@"''' + _second + r'''"]);
 +        [store selectVersion:store.versions[1]];
 +        store = [NCLRStore new];
-+        assert([NCLRPlayable(store.selected) isEqual:@"26.3"]);
++        assert([NCLRPlayable(store.selected) isEqual:@"''' + _base + r'''"]);
 +        assert([store.selected.identifier isEqual:@"alias"]);
 +        store.selectedVersion = @"unknown";
 +        assert(!NCLRPlayable(store.selected));
-+        assert(!NCLRPlayable([NCLRVersion fromDictionary:@{@"gameVersion":@"../26.3", @"loader":@"Vanilla"}]));
++        assert(!NCLRPlayable([NCLRVersion fromDictionary:@{@"gameVersion":@"../''' + _base + r'''", @"loader":@"Vanilla"}]));
 +        [NSUserDefaults.standardUserDefaults removeObjectForKey:kNCLRClientKey];
 +    }
 +    return 0;
@@ -24840,10 +24981,10 @@ index 0000000..dc49c50
 +    config = temp / "nclr-launcher.json"
 +    profiles = [
 +        dict(identifier=key, name=key, gameVersion=v, loader=kind, installed=False, extension=42)
-+        for key, v, kind in [('26.3','26.3','Vanilla'), ('alias','26.3','Vanilla'),
++        for key, v, kind in [(_base,_base,'Vanilla'), ('alias',_base,'Vanilla'),
 +                             ('fabric','1.21.1','Fabric ')]
 +    ]
-+    config.write_text(json.dumps(dict(versions=profiles, selectedVersion="26.3", custom=True)))
++    config.write_text(json.dumps(dict(versions=profiles, selectedVersion=_base, custom=True)))
 +    # Host probe: strip inherited iOS target settings (see routing test).
 +    env = {k: v for k, v in os.environ.items()
 +           if k not in ("IPHONEOS_DEPLOYMENT_TARGET", "SDKROOT")}
@@ -24852,13 +24993,13 @@ index 0000000..dc49c50
 +    subprocess.run([exe, folder], check=True)
 +    result = json.loads(config.read_text())
 +    assert result["custom"] and result["versions"][:3] == profiles and result["selectedVersion"] == "alias"
-+print("Profiles preserved across 26.3 / 26.4.1 / alias reload")
++print(f"Profiles preserved across {_base} / {_second} / alias reload")
 diff --git a/scripts/test-single-routing.py b/scripts/test-single-routing.py
 new file mode 100644
-index 0000000..8359535
+index 0000000..d945466
 --- /dev/null
 +++ b/scripts/test-single-routing.py
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,64 @@
 +#!/usr/bin/env python3
 +"""Exercise the launcher's actual C dispatch macros, without Apple frameworks."""
 +from pathlib import Path
@@ -24871,7 +25012,10 @@ index 0000000..8359535
 +declarations = main[main.index("extern int horizon_ios_run"):main.index('#import "NCLRSingleEngine.h"')]
 +# The registry table references every routed entry, so stub the ones the
 +# probe does not exercise, reusing their exact declarations.
++import json as _json
 +import re as _re
++_engines = _json.loads((root / "scripts/engine-registry.json").read_text())["engines"]
++_base, _second = _engines[0], _engines[1]
 +_skip = {"file_picker_done", "set_file_picker_hook", "run", "touch", "menu_open", "data_version"}
 +_stubs = ""
 +for _decl in _re.findall(r"extern ([^;]*horizon_ios_(\w+)\([^;]*\));", declarations):
@@ -24880,35 +25024,34 @@ index 0000000..8359535
 +        continue
 +    _body = "{ return 0; }" if not _full.startswith("void ") else "{}"
 +    _stubs += _full + " " + _body + "\n"
-+    _stubs += _full.replace("horizon_ios_" + _name, "nclr264_" + _name) + " " + _body + "\n"
-+program = "#include <stdint.h>\n#include <stdbool.h>\n#include <assert.h>\n" + declarations + _stubs + r'''
-+static int touched;
-+int horizon_ios_data_version(void) { return 5023; }
-+int nclr264_data_version(void) { return 5141; }
-+int horizon_ios_run(const char *r, const char *d) { return 5023; }
-+int nclr264_run(const char *r, const char *d) { return 5141; }
-+void horizon_ios_touch(uint64_t i, int p, double x, double y) { touched = 5023; }
-+void nclr264_touch(uint64_t i, int p, double x, double y) { touched = 5141; }
-+int horizon_ios_menu_open(void) { return 0; }
-+int nclr264_menu_open(void) { return 1; }
++    for _e in _engines[1:]:
++        _stubs += _full.replace("horizon_ios_" + _name, _e["symbol_prefix"] + _name) + " " + _body + "\n"
++_special = ""
++for _e in _engines:
++    _p, _dv = _e["symbol_prefix"], _e["data_version"]
++    _special += f"int {_p}data_version(void) {{ return {_dv}; }}\n"
++    _special += f"int {_p}run(const char *r, const char *d) {{ return {_dv}; }}\n"
++    _special += f"void {_p}touch(uint64_t i, int p, double x, double y) {{ touched = {_dv}; }}\n"
++    _special += f"int {_p}menu_open(void) {{ return {0 if _e is _base else 1}; }}\n"
++program = "#include <stdint.h>\n#include <stdbool.h>\n#include <assert.h>\n" + declarations + _stubs + "static int touched;\n" + _special + f'''
 +#include "NCLRSingleEngine.h"
 +
-+int main(int argc, char **argv) {
++int main(int argc, char **argv) {{
 +    assert(argc == 2 && !NCLRStarted);
 +    bool modern = argv[1][0] == '1';
 +    assert(!NCLREngineForRelease("26.4"));
-+    assert(!NCLREngineForRelease("../26.3"));
-+    assert(NCLRSelectEngine(modern ? "26.4.1" : "26.3"));
-+    assert(NCLRCurrentEngine()->data_version == (modern ? 5141 : 5023));
++    assert(!NCLREngineForRelease("../{_base["release_id"]}"));
++    assert(NCLRSelectEngine(modern ? "{_second["release_id"]}" : "{_base["release_id"]}"));
++    assert(NCLRCurrentEngine()->data_version == (modern ? {_second["data_version"]} : {_base["data_version"]}));
 +    assert(NCLRCurrentEngine()->api.data_version() == NCLRCurrentEngine()->data_version);
 +    NCLRStarted = true;
-+    assert(!NCLRSelectEngine(modern ? "26.3" : "26.4.1"));
++    assert(!NCLRSelectEngine(modern ? "{_base["release_id"]}" : "{_second["release_id"]}"));
 +    int engine = horizon_ios_run("resources", "game");
 +    horizon_ios_touch(1, 0, 2.0, 3.0);
-+    assert(engine == (modern ? 5141 : 5023));
++    assert(engine == (modern ? {_second["data_version"]} : {_base["data_version"]}));
 +    assert(touched == engine && horizon_ios_menu_open() == modern);
 +    return 0;
-+}
++}}
 +'''
 +with TemporaryDirectory() as temp:
 +    exe = Path(temp) / "probe"
@@ -24922,26 +25065,29 @@ index 0000000..8359535
 +        subprocess.run([exe, choice], check=True)
 +print("C dispatch: registry select/reject/restart-lock and launcher, touch, menu agree (test doubles)")
 diff --git a/scripts/verify-launcher-ipa.sh b/scripts/verify-launcher-ipa.sh
-index 91fe8a8..e2c6efa 100755
+index 91fe8a8..2cff17b 100755
 --- a/scripts/verify-launcher-ipa.sh
 +++ b/scripts/verify-launcher-ipa.sh
-@@ -21,6 +21,15 @@ unzip -q "$IPA" -d "$UPLOAD"
+@@ -21,6 +21,18 @@ unzip -q "$IPA" -d "$UPLOAD"
  APP="$(find "$UPLOAD/Payload" -maxdepth 1 -name '*.app' -type d -print -quit)"
  test -n "$APP"
  codesign --verify --deep --strict "$APP"
 +if grep -Fq 'NCLRSingleEngine.h' "$SOURCE"; then
-+    engine="$APP/Frameworks/NCLR264.framework/NCLR264"
-+    test -s "$engine"
-+    xcrun nm -gUj "$engine" > "$UPLOAD/264-symbols.txt"
-+    grep -Fxq '_nclr264_run' "$UPLOAD/264-symbols.txt"
-+    grep -Fxq '_nclr264_data_version' "$UPLOAD/264-symbols.txt"
 +    xcrun otool -L "$APP/$(basename "$APP" .app)" > "$UPLOAD/single-libs.txt"
-+    grep -Fq '@rpath/NCLR264.framework/NCLR264' "$UPLOAD/single-libs.txt"
++    # Every registered framework engine must be embedded and linked.
++    while read -r framework_name symbol_prefix; do
++        engine="$APP/Frameworks/$framework_name.framework/$framework_name"
++        test -s "$engine"
++        xcrun nm -gUj "$engine" > "$UPLOAD/$framework_name-symbols.txt"
++        grep -Fxq "_${symbol_prefix}run" "$UPLOAD/$framework_name-symbols.txt"
++        grep -Fxq "_${symbol_prefix}data_version" "$UPLOAD/$framework_name-symbols.txt"
++        grep -Fq "@rpath/$framework_name.framework/$framework_name" "$UPLOAD/single-libs.txt"
++    done < <(python3 -c "import json;[print(e['framework'][:-10], e['symbol_prefix']) for e in json.load(open('$ROOT/scripts/engine-registry.json'))['engines'] if e['framework']]")
 +fi
  if [ -f "$APP/embedded.mobileprovision" ]; then
      codesign -d --entitlements - --xml "$APP" > "$UPLOAD/signing-entitlements.plist"
      security cms -D -i "$APP/embedded.mobileprovision" > "$UPLOAD/signing-profile.plist"
-@@ -51,7 +60,7 @@ if grep -q 'NCLRMenuCursor' "$SOURCE"; then
+@@ -51,7 +63,7 @@ if grep -q 'NCLRMenuCursor' "$SOURCE"; then
  fi
  EXECUTABLE="$APP/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
  test -f "$EXECUTABLE"
@@ -24950,7 +25096,7 @@ index 91fe8a8..e2c6efa 100755
  xcrun otool -l "$EXECUTABLE" > "$UPLOAD/load-commands.txt"
  xcrun otool -L "$EXECUTABLE" > "$UPLOAD/libraries.txt"
  xcrun nm -m -U "$EXECUTABLE" > "$UPLOAD/symbols.txt"
-@@ -164,7 +173,7 @@ if nclr_uses_swift_sidebar "$SOURCE"; then
+@@ -164,7 +176,7 @@ if nclr_uses_swift_sidebar "$SOURCE"; then
      done < "$UPLOAD/swift-libraries.txt"
      for library in "$APP/Frameworks/"*.dylib; do
          [ -f "$library" ] || continue
